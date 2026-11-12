@@ -40,7 +40,7 @@ export interface GarminData {
   races: Race[]
   profile: Partial<Profile>
   /** The most recent sync attempt (data/last-sync.json), added by the dev server. */
-  lastAttempt?: { at: string; source: 'manual' | 'scheduled'; ok: boolean; message?: string; supabaseRuns?: number | null; supabaseRaces?: number | null } | null
+  lastAttempt?: { at: string; source: 'manual' | 'scheduled'; ok: boolean; message?: string; supabaseRuns?: number | null; supabaseRaces?: number | null; supabaseProfile?: boolean | null } | null
 }
 
 export const EFFECT_LABEL: Record<string, string> = {

@@ -4,8 +4,9 @@ The Runnering dev server runs this when you press Sync. It signs in with the tok
 that garmin-mcp-auth saved (~/.garminconnect, or $GARMINTOKENS), so it never
 asks for or stores your password. It only reads from Garmin.
 
-When .env holds SUPABASE_URL and SUPABASE_SECRET_KEY, every run and race is
-also saved to the runs and races tables in that Supabase project.
+When .env holds SUPABASE_URL and SUPABASE_SECRET_KEY, every run, every race and
+the profile are also saved to the runs, races and profile tables in that
+Supabase project.
 
 Prints one line of JSON describing the result, for the dev server to pass on.
 Exit code 0 means the data file was written.
@@ -436,6 +437,28 @@ def race_row(race: dict, synced_at: str) -> dict:
     }
 
 
+PROFILE_COLUMNS = {
+    "name": "name", "sex": "sex", "dob": "birth_date", "heightCm": "height_cm", "weightKg": "weight_kg",
+    "restingHr": "resting_hr", "maxHr": "max_hr", "units": "units",
+}
+
+
+def profile_row(profile: dict, synced_at: str) -> dict | None:
+    """The profile as the one row of the profile table, or None when Garmin returned nothing.
+
+    Only details Garmin returned this time are included, so one it skipped
+    (say, no resting heart rate this week) keeps its saved value.
+    """
+    row: dict[str, Any] = {
+        column: profile[field] for field, column in PROFILE_COLUMNS.items() if profile.get(field) not in (None, "")
+    }
+    if profile.get("weekStart") in (0, 1):
+        row["week_starts_on"] = "monday" if profile["weekStart"] == 1 else "sunday"
+    if not row:
+        return None
+    return {"id": 1, **row, "synced_at": synced_at}
+
+
 class Supabase:
     """The few REST calls the sync needs, made with the secret key from .env."""
 
@@ -478,8 +501,11 @@ class Supabase:
         self.call("DELETE", f"{table}?id=not.in.({urllib.parse.quote(quoted, safe=',')})")
 
 
-def push_to_supabase(runs: list[dict], races: list[dict], synced_at: str) -> tuple[int, int] | None:
-    """Save every run and race to Supabase. Returns (runs, races) saved, or None while Supabase isn't set up."""
+def push_to_supabase(runs: list[dict], races: list[dict], profile: dict, synced_at: str) -> tuple[int, int, bool] | None:
+    """Save every run, race and the profile to Supabase.
+
+    Returns (runs saved, races saved, profile saved), or None while Supabase isn't set up.
+    """
     settings = supabase_settings()
     if not settings:
         return None
@@ -497,7 +523,10 @@ def push_to_supabase(runs: list[dict], races: list[dict], synced_at: str) -> tup
     # An empty list is more likely a hiccup than an empty calendar, so it removes nothing.
     if race_rows:
         db.delete_others("races", [row["id"] for row in race_rows])
-    return len(run_rows), len(race_rows)
+    me = profile_row(profile, synced_at)
+    if me:
+        db.upsert("profile", [me])
+    return len(run_rows), len(race_rows), me is not None
 
 
 # ---- main -------------------------------------------------------------------
@@ -583,13 +612,13 @@ def main(args: argparse.Namespace) -> dict:
     os.replace(tmp, args.out)
 
     # The local file is saved either way; Supabase is a copy.
-    supabase_runs = supabase_races = None
+    supabase_runs = supabase_races = supabase_profile = None
     try:
-        saved = push_to_supabase(run_list, races, payload["syncedAt"])
+        saved = push_to_supabase(run_list, races, profile, payload["syncedAt"])
         if saved:
-            supabase_runs, supabase_races = saved
+            supabase_runs, supabase_races, supabase_profile = saved
     except SyncError as err:
-        warnings.append(f"Runs and races weren't fully saved to Supabase: {err.message}")
+        warnings.append(f"Your data wasn't fully saved to Supabase: {err.message}")
 
     return {
         "ok": True,
@@ -600,6 +629,7 @@ def main(args: argparse.Namespace) -> dict:
         "weatherLeft": weather_left,
         "supabaseRuns": supabase_runs,
         "supabaseRaces": supabase_races,
+        "supabaseProfile": supabase_profile,
         "warnings": warnings,
     }
 

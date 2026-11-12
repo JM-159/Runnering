@@ -3,7 +3,7 @@ import { Database, Download, Heart, RefreshCw, RotateCcw, SlidersHorizontal, Use
 import { fmtDate, fmtDistInt, unit } from '../lib/format'
 import { age, fitness, hrZones, records, runDate, sum } from '../lib/stats'
 import { useStore } from '../lib/store'
-import type { Profile as ProfileData } from '../lib/types'
+import type { GarminData, Profile as ProfileData } from '../lib/types'
 import { Field, Seg, SyncButton, SyncStatus } from '../components/ui'
 
 const SECTIONS = [
@@ -110,7 +110,7 @@ export default function Profile() {
             {source === 'garmin' ? (
               <p className="sec">
                 Runs, races and the details above come from Garmin Connect, synced {garmin ? fmtDate(new Date(garmin.syncedAt), 'medium') : ''}.
-                They are saved in the data folder inside Runnering on this PC{garmin?.lastAttempt?.supabaseRuns ? `, and ${garmin.lastAttempt.supabaseRaces ? 'runs and races are' : 'runs are'} also saved to your Supabase project` : ''}.
+                They are saved in the data folder inside Runnering on this PC{savedToSupabase(garmin?.lastAttempt)}.
                 Changes you make here stay in this browser and never go back to Garmin.
               </p>
             ) : (
@@ -137,6 +137,14 @@ export default function Profile() {
       </div>
     </>
   )
+}
+
+/** ", and your runs, races and profile are also saved to your Supabase project", or "" before any save there. */
+function savedToSupabase(last: GarminData['lastAttempt']): string {
+  if (!last?.supabaseRuns) return ''
+  const parts = ['runs', ...(last.supabaseRaces ? ['races'] : []), ...(last.supabaseProfile ? ['profile'] : [])]
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0]
+  return `, and your ${list} ${parts.length > 1 ? 'are' : 'is'} also saved to your Supabase project`
 }
 
 /** Number input that keeps what was typed, and saves once it is a sensible value. */
