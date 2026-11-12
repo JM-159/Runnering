@@ -45,7 +45,9 @@ export interface GarminData {
   runsFrom?: 'supabase' | 'file'
   /** Where the dev server read the races: the Supabase races table, or data/garmin.json. */
   racesFrom?: 'supabase' | 'file'
-  /** Why runs or races came from the file although Supabase is set up. */
+  /** Where the dev server read heart rate and sleep: the Supabase daily_health table, or data/garmin.json. */
+  healthFrom?: 'supabase' | 'file'
+  /** Why runs, races, heart rate or sleep came from the file although Supabase is set up. */
   supabaseNote?: string
   /** The most recent sync attempt (data/last-sync.json), added by the dev server. */
   lastAttempt?: { at: string; source: 'manual' | 'scheduled'; ok: boolean; message?: string; supabaseRuns?: number | null; supabaseRaces?: number | null; supabaseProfile?: boolean | null; supabaseHealth?: number | null } | null

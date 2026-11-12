@@ -152,10 +152,16 @@ function savedToSupabase(last: GarminData['lastAttempt']): string {
   return `, and your ${list} ${parts.length > 1 ? 'are' : 'is'} also saved to your Supabase project`
 }
 
-/** " The runs and races you see here are read from Supabase.", naming only what came from there. */
+/** " The runs, races, heart rate and sleep you see here are read from Supabase.", naming only what came from there. */
 function readFromSupabase(garmin: GarminData | null | undefined): string {
-  const parts = [...(garmin?.runsFrom === 'supabase' ? ['runs'] : []), ...(garmin?.racesFrom === 'supabase' ? ['races'] : [])]
-  return parts.length ? ` The ${parts.join(' and ')} you see here are read from Supabase.` : ''
+  const parts = [
+    ...(garmin?.runsFrom === 'supabase' ? ['runs'] : []),
+    ...(garmin?.racesFrom === 'supabase' ? ['races'] : []),
+    ...(garmin?.healthFrom === 'supabase' ? ['heart rate', 'sleep'] : []),
+  ]
+  if (!parts.length) return ''
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0]
+  return ` The ${list} you see here ${parts.length > 1 ? 'are' : 'is'} read from Supabase.`
 }
 
 /** Number input that keeps what was typed, and saves once it is a sensible value. */
