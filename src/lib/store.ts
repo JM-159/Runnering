@@ -3,7 +3,7 @@
 // means editing data code never swaps the context out from under the pages.
 
 import { createContext, useContext, useEffect, useState } from 'react'
-import type { GarminData, PlannedRun, Profile, Race, Run } from './types'
+import type { DayHealth, GarminData, PlannedRun, Profile, Race, Run } from './types'
 
 /** What is kept in this browser's localStorage: the user's own edits. */
 export interface Saved {
@@ -17,7 +17,11 @@ export interface Saved {
   hiddenRaceIds: string[]
   /** Set once the profile has been filled in from Garmin. */
   profileSource?: 'garmin'
+  /** Days shown in the dashboard's heart-rate and sleep charts. */
+  healthDays?: HealthRange
 }
+
+export type HealthRange = 30 | 90 | 365
 
 export interface SyncState {
   busy: boolean
@@ -32,6 +36,8 @@ export interface Store extends Saved {
   garmin: GarminData | null
   /** Garmin (or sample) runs plus the user's own, newest first. */
   runs: Run[]
+  /** Garmin (or sample) daily heart rate and sleep, oldest first. */
+  health: DayHealth[]
   sync: SyncState
   runSync: (full?: boolean) => Promise<void>
   update: (patch: Partial<Saved>) => void

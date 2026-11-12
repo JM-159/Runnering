@@ -109,7 +109,7 @@ export default function Profile() {
             <h2 className="sec">Your data</h2>
             {source === 'garmin' ? (
               <p className="sec">
-                Runs, races and the details above come from Garmin Connect, synced {garmin ? fmtDate(new Date(garmin.syncedAt), 'medium') : ''}.
+                Runs, races, daily heart rate, sleep and the details above come from Garmin Connect, synced {garmin ? fmtDate(new Date(garmin.syncedAt), 'medium') : ''}.
                 They are saved in the data folder inside Runnering on this PC{savedToSupabase(garmin?.lastAttempt)}.{readFromSupabase(garmin)}{' '}
                 Changes you make here stay in this browser and never go back to Garmin.
               </p>
@@ -139,10 +139,15 @@ export default function Profile() {
   )
 }
 
-/** ", and your runs, races and profile are also saved to your Supabase project", or "" before any save there. */
+/** ", and your runs, races, heart rate, sleep and profile are also saved to your Supabase project", or "" before any save there. */
 function savedToSupabase(last: GarminData['lastAttempt']): string {
   if (!last?.supabaseRuns) return ''
-  const parts = ['runs', ...(last.supabaseRaces ? ['races'] : []), ...(last.supabaseProfile ? ['profile'] : [])]
+  const parts = [
+    'runs',
+    ...(last.supabaseRaces ? ['races'] : []),
+    ...(last.supabaseHealth ? ['heart rate', 'sleep'] : []),
+    ...(last.supabaseProfile ? ['profile'] : []),
+  ]
   const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0]
   return `, and your ${list} ${parts.length > 1 ? 'are' : 'is'} also saved to your Supabase project`
 }

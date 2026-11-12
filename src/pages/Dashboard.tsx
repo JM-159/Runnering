@@ -5,6 +5,7 @@ import { fitness, lastDays, paceOf, records, runDate, sum, totalPace } from '../
 import { uid, useStore } from '../lib/store'
 import { KIND_LABEL, distanceName, type Race, type RunKind } from '../lib/types'
 import { AddRunModal, Field, KIND_COLOR, KINDS, Modal, SyncButton, SyncStatus } from '../components/ui'
+import HealthCharts from '../components/HealthCharts'
 
 export default function Dashboard() {
   const { today, runs, races, planned, profile, update, source, sync } = useStore()
@@ -65,7 +66,7 @@ export default function Dashboard() {
         <div className="banner">
           <div className="grow">
             <strong>You're looking at sample data</strong>
-            <p>Sync with Garmin to replace it with your own runs, races and profile.</p>
+            <p>Sync with Garmin to replace it with your own runs, races, heart rate, sleep and profile.</p>
             {sync.message && <p className={sync.error ? 'down' : undefined} role="status">{sync.message}</p>}
           </div>
           <SyncButton label="Sync with Garmin" />
@@ -200,6 +201,8 @@ export default function Dashboard() {
           </section>
         </div>
       </div>
+
+      <HealthCharts />
 
       {adding && <AddRunModal onClose={() => setAdding(false)} />}
       {planDay && <PlanModal day={planDay} onClose={() => setPlanDay(null)} />}

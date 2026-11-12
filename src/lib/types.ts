@@ -39,6 +39,8 @@ export interface GarminData {
   runs: Run[]
   races: Race[]
   profile: Partial<Profile>
+  /** Daily heart rate and sleep, oldest first. Missing in files from before it was synced. */
+  health?: DayHealth[]
   /** Where the dev server read the runs: the Supabase runs table, or data/garmin.json. */
   runsFrom?: 'supabase' | 'file'
   /** Where the dev server read the races: the Supabase races table, or data/garmin.json. */
@@ -46,7 +48,7 @@ export interface GarminData {
   /** Why runs or races came from the file although Supabase is set up. */
   supabaseNote?: string
   /** The most recent sync attempt (data/last-sync.json), added by the dev server. */
-  lastAttempt?: { at: string; source: 'manual' | 'scheduled'; ok: boolean; message?: string; supabaseRuns?: number | null; supabaseRaces?: number | null; supabaseProfile?: boolean | null } | null
+  lastAttempt?: { at: string; source: 'manual' | 'scheduled'; ok: boolean; message?: string; supabaseRuns?: number | null; supabaseRaces?: number | null; supabaseProfile?: boolean | null; supabaseHealth?: number | null } | null
 }
 
 export const EFFECT_LABEL: Record<string, string> = {
@@ -59,6 +61,20 @@ export const EFFECT_LABEL: Record<string, string> = {
   ANAEROBIC_CAPACITY: 'Anaerobic',
   SPEED: 'Speed',
   SPRINT: 'Sprint',
+}
+
+/** One day from Garmin: that day's heart rate, and the sleep that ended that morning. */
+export interface DayHealth {
+  date: string // YYYY-MM-DD
+  restingHr: number | null
+  /** Lowest and highest of Garmin's two-minute heart-rate averages that day. */
+  lowHr: number | null
+  highHr: number | null
+  /** Garmin's sleep score, 0 to 100. */
+  sleepScore: number | null
+  /** Garmin's label for the score: EXCELLENT, GOOD, FAIR or POOR. */
+  sleepQuality: string | null
+  sleepSec: number | null
 }
 
 export interface Race {

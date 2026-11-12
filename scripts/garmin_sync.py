@@ -1,12 +1,12 @@
-"""Sync runs, races and profile details from Garmin Connect into data/garmin.json.
+"""Sync runs, races, profile details, daily heart rate and sleep from Garmin Connect into data/garmin.json.
 
 The Runnering dev server runs this when you press Sync. It signs in with the token
 that garmin-mcp-auth saved (~/.garminconnect, or $GARMINTOKENS), so it never
 asks for or stores your password. It only reads from Garmin.
 
-When .env holds SUPABASE_URL and SUPABASE_SECRET_KEY, every run, every race and
-the profile are also saved to the runs, races and profile tables in that
-Supabase project.
+When .env holds SUPABASE_URL and SUPABASE_SECRET_KEY, every run, every race, the
+profile and every day of heart rate and sleep are also saved to the runs, races,
+profile and daily_health tables in that Supabase project.
 
 Prints one line of JSON describing the result, for the dev server to pass on.
 Exit code 0 means the data file was written.
@@ -50,6 +50,9 @@ EFFECT_KIND = {
 WEATHER_PER_SYNC = 80  # weather is one request per run, so the first sync spreads it out
 CALENDAR_MONTHS_BACK = 6
 CALENDAR_MONTHS_AHEAD = 12
+HEALTH_DAYS_FIRST = 365  # daily heart rate and sleep: how far back the first sync reaches
+HEALTH_DAYS_AGAIN = 28  # later syncs re-read the last four weeks, as the watch can upload late
+HEALTH_CHUNK_DAYS = 28  # Garmin answers at most 28 days per request
 
 
 class SyncError(Exception):
@@ -357,6 +360,62 @@ def fetch_profile(garmin, runs: list[dict], today: dt.date) -> dict:
     return profile
 
 
+# ---- daily heart rate and sleep ---------------------------------------------
+
+def whole(value: Any) -> int | None:
+    n = num(value)
+    return round(n) if n is not None else None
+
+
+def fetch_health(garmin, existing: list[dict], today: dt.date, full: bool) -> tuple[list[dict], str]:
+    """One entry per day: resting, low and high heart rate, and the sleep that ended that morning.
+
+    Days before the window read here are kept from earlier syncs. Inside it,
+    Garmin is the truth, so a day Garmin no longer has is dropped. Returns the
+    days, oldest first, and the first day of the window that was read.
+    """
+    days = {d["date"]: d for d in existing if isinstance(d, dict) and d.get("date")}
+    oldest = today - dt.timedelta(days=HEALTH_DAYS_FIRST - 1)
+    if full or not days:
+        first = oldest
+    else:
+        # The last four weeks, or back to the last day saved when the PC hasn't synced for longer.
+        latest = dt.date.fromisoformat(max(days))
+        first = max(oldest, min(today - dt.timedelta(days=HEALTH_DAYS_AGAIN - 1), latest))
+    heart: dict[str, dict] = {}
+    sleep: dict[str, dict] = {}
+    start = first
+    while start <= today:
+        end = min(start + dt.timedelta(days=HEALTH_CHUNK_DAYS - 1), today)
+        try:
+            for row in garmin.get_daily_heart_rate_stats(start.isoformat(), end.isoformat()) or []:
+                if row.get("calendarDate"):
+                    heart[row["calendarDate"]] = row.get("values") or {}
+            for row in garmin.get_sleep_daily(start.isoformat(), end.isoformat()) or []:
+                if row.get("calendarDate"):
+                    sleep[row["calendarDate"]] = row.get("values") or {}
+        except Exception as err:  # noqa: BLE001 - classified for the user; earlier days are kept
+            raise classify_error(err) from err
+        start = end + dt.timedelta(days=1)
+        time.sleep(0.2)
+
+    days = {k: v for k, v in days.items() if k < first.isoformat()}
+    for date in sorted(set(heart) | set(sleep)):
+        h, s = heart.get(date, {}), sleep.get(date, {})
+        day = {
+            "date": date,
+            "restingHr": whole(h.get("restingHR")),
+            "lowHr": whole(h.get("wellnessMinAvgHR")),
+            "highHr": whole(h.get("wellnessMaxAvgHR")),
+            "sleepScore": whole(s.get("sleepScore")),
+            "sleepQuality": s.get("sleepScoreQuality") or None,  # EXCELLENT, GOOD, FAIR or POOR
+            "sleepSec": whole(s.get("totalSleepTimeInSeconds")),
+        }
+        if any(day[k] is not None for k in ("restingHr", "lowHr", "highHr", "sleepScore", "sleepSec")):
+            days[date] = day
+    return sorted(days.values(), key=lambda d: d["date"]), first.isoformat()
+
+
 # ---- Supabase ---------------------------------------------------------------
 
 ENV_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
@@ -443,6 +502,20 @@ PROFILE_COLUMNS = {
 }
 
 
+def health_row(day: dict, synced_at: str) -> dict:
+    """One day of heart rate and sleep as a row of the daily_health table."""
+    return {
+        "day": day["date"],
+        "resting_hr": day.get("restingHr"),
+        "low_hr": day.get("lowHr"),
+        "high_hr": day.get("highHr"),
+        "sleep_score": day.get("sleepScore"),
+        "sleep_quality": day.get("sleepQuality"),
+        "sleep_sec": day.get("sleepSec"),
+        "synced_at": synced_at,
+    }
+
+
 def profile_row(profile: dict, synced_at: str) -> dict | None:
     """The profile as the one row of the profile table, or None when Garmin returned nothing.
 
@@ -491,20 +564,25 @@ class Supabase:
         except (urllib.error.URLError, TimeoutError, OSError) as err:
             raise SyncError("supabase", "couldn't reach Supabase. Check your internet connection.") from err
 
-    def upsert(self, table: str, rows: list[dict]) -> None:
+    def upsert(self, table: str, rows: list[dict], key: str = "id") -> None:
         for i in range(0, len(rows), PUSH_BATCH):
-            self.call("POST", f"{table}?on_conflict=id", rows[i:i + PUSH_BATCH], prefer="resolution=merge-duplicates")
+            self.call("POST", f"{table}?on_conflict={key}", rows[i:i + PUSH_BATCH], prefer="resolution=merge-duplicates")
 
-    def delete_others(self, table: str, keep_ids: list[str]) -> None:
-        """Remove rows whose id isn't in keep_ids."""
-        quoted = ",".join('"' + i.replace('"', '') + '"' for i in keep_ids)
-        self.call("DELETE", f"{table}?id=not.in.({urllib.parse.quote(quoted, safe=',')})")
+    def delete_others(self, table: str, keep: list[str], key: str = "id", since: str | None = None) -> None:
+        """Remove rows whose key isn't in keep; with since, only rows whose key is since or later."""
+        quoted = ",".join('"' + k.replace('"', '') + '"' for k in keep)
+        window = f"&{key}=gte.{urllib.parse.quote(since)}" if since else ""
+        self.call("DELETE", f"{table}?{key}=not.in.({urllib.parse.quote(quoted, safe=',')}){window}")
 
 
-def push_to_supabase(runs: list[dict], races: list[dict], profile: dict, synced_at: str) -> tuple[int, int, bool] | None:
-    """Save every run, race and the profile to Supabase.
+def push_to_supabase(
+    runs: list[dict], races: list[dict], profile: dict, health: list[dict], health_from: str | None, synced_at: str,
+) -> tuple[int, int, bool, int] | None:
+    """Save every run, race, the profile and every day of heart rate and sleep to Supabase.
 
-    Returns (runs saved, races saved, profile saved), or None while Supabase isn't set up.
+    health_from is the first day this sync read heart rate and sleep for, or
+    None when they weren't read. Returns (runs saved, races saved, profile
+    saved, days saved), or None while Supabase isn't set up.
     """
     settings = supabase_settings()
     if not settings:
@@ -526,7 +604,14 @@ def push_to_supabase(runs: list[dict], races: list[dict], profile: dict, synced_
     me = profile_row(profile, synced_at)
     if me:
         db.upsert("profile", [me])
-    return len(run_rows), len(race_rows), me is not None
+    health_rows = [health_row(d, synced_at) for d in health]
+    db.upsert("daily_health", health_rows, key="day")
+    # Inside the window just read, Garmin is the truth: a day it no longer has goes here too.
+    # Older days stay, so Supabase keeps them even if this PC's copy is ever started over.
+    window = [row["day"] for row in health_rows if health_from and row["day"] >= health_from]
+    if window:
+        db.delete_others("daily_health", window, key="day", since=health_from)
+    return len(run_rows), len(race_rows), me is not None, len(health_rows)
 
 
 # ---- main -------------------------------------------------------------------
@@ -597,6 +682,12 @@ def main(args: argparse.Namespace) -> dict:
         races = existing.get("races", [])
         warnings.append(f"Races weren't updated: {err.message}")
     profile = fetch_profile(garmin, run_list, today)
+    health_from: str | None = None
+    try:
+        health, health_from = fetch_health(garmin, existing.get("health", []), today, args.full)
+    except SyncError as err:
+        health = existing.get("health", [])
+        warnings.append(f"Heart rate and sleep weren't updated: {err.message}")
 
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     payload = {
@@ -605,6 +696,7 @@ def main(args: argparse.Namespace) -> dict:
         "runs": run_list,
         "races": races,
         "profile": profile,
+        "health": health,
     }
     tmp = f"{args.out}.{os.getpid()}.tmp"  # per process: a scheduled and a manual sync may overlap
     with open(tmp, "w", encoding="utf-8") as fh:
@@ -612,11 +704,11 @@ def main(args: argparse.Namespace) -> dict:
     os.replace(tmp, args.out)
 
     # The local file is saved either way; Supabase is a copy.
-    supabase_runs = supabase_races = supabase_profile = None
+    supabase_runs = supabase_races = supabase_profile = supabase_health = None
     try:
-        saved = push_to_supabase(run_list, races, profile, payload["syncedAt"])
+        saved = push_to_supabase(run_list, races, profile, health, health_from, payload["syncedAt"])
         if saved:
-            supabase_runs, supabase_races, supabase_profile = saved
+            supabase_runs, supabase_races, supabase_profile, supabase_health = saved
     except SyncError as err:
         warnings.append(f"Your data wasn't fully saved to Supabase: {err.message}")
 
@@ -625,11 +717,13 @@ def main(args: argparse.Namespace) -> dict:
         "newRuns": added,
         "totalRuns": len(run_list),
         "races": len(races),
+        "healthDays": len(health),
         "weatherAdded": weather_found,
         "weatherLeft": weather_left,
         "supabaseRuns": supabase_runs,
         "supabaseRaces": supabase_races,
         "supabaseProfile": supabase_profile,
+        "supabaseHealth": supabase_health,
         "warnings": warnings,
     }
 

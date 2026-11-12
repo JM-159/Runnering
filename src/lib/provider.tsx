@@ -1,13 +1,13 @@
 // Loads and saves app state.
 //
-// Runs, races and profile details come from Garmin (data/garmin.json, served by
-// the dev server) when that file exists, and from the built-in sample season
+// Runs, races, profile details, daily heart rate and sleep come from Garmin
+// (served by the dev server) once synced, and from the built-in sample season
 // otherwise. Everything the user changes in Runnering is kept in this browser's
 // localStorage and layered on top.
 
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { dayKey, parseDay, setUnits, startOfDay } from './format'
-import { SAMPLE_PLANNED_IDS, SAMPLE_RACE_IDS, buildSample, defaultProfile } from './sample'
+import { SAMPLE_PLANNED_IDS, SAMPLE_RACE_IDS, buildSample, defaultProfile, sampleHealth } from './sample'
 import { StoreContext, type Saved, type Store, type SyncState } from './store'
 import type { GarminData, Profile } from './types'
 
@@ -131,6 +131,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return [...garmin.races.filter(r => !edited.has(r.id) && !hidden.has(r.id)), ...own]
   }, [garmin, saved.races, saved.hiddenRaceIds])
 
+  const health = useMemo(() => (garmin ? garmin.health ?? [] : sampleHealth(parseDay(saved.anchor))), [garmin, saved.anchor])
+
   const planned = useMemo(
     () => (garmin ? saved.planned.filter(p => !SAMPLE_PLANNED_IDS.has(p.id)) : saved.planned),
     [garmin, saved.planned],
@@ -146,6 +148,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     source,
     garmin,
     runs,
+    health,
     sync,
     runSync,
     update: patch => setSaved(s => ({ ...s, ...patch })),

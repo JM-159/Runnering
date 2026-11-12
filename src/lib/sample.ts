@@ -4,7 +4,7 @@
 // recent. Everything here is replaced by the user's own runs over time.
 
 import { addDays, dayKey } from './format'
-import type { EffortKey, PlannedRun, Profile, Race, Run, RunKind } from './types'
+import type { DayHealth, EffortKey, PlannedRun, Profile, Race, Run, RunKind } from './types'
 import { EFFORTS } from './types'
 
 function seeded(a: number) {
@@ -32,6 +32,32 @@ export const defaultProfile: Profile = {
   maxHr: 192,
   units: 'km',
   weekStart: 1,
+}
+
+/** Garmin's label for a sleep score. */
+export const sleepQuality = (score: number) => (score >= 90 ? 'EXCELLENT' : score >= 80 ? 'GOOD' : score >= 60 ? 'FAIR' : 'POOR')
+
+/** A year of made-up daily heart rate and sleep up to the anchor day, with the odd day the watch wasn't worn. */
+export function sampleHealth(anchor: Date): DayHealth[] {
+  const r = seeded(20260214)
+  const days: DayHealth[] = []
+  for (let i = 364; i >= 0; i--) {
+    if (r() < 0.08) continue // watch off all day
+    const fitter = (364 - i) / 364 // resting heart rate drifts down as the season goes on
+    const resting = Math.round(55 - fitter * 4 + (r() - 0.5) * 5)
+    const slept = r() > 0.2 // the watch isn't always worn to bed
+    const score = Math.round(Math.min(97, Math.max(42, 77 + (r() - 0.5) * 30)))
+    days.push({
+      date: dayKey(addDays(anchor, -i)),
+      restingHr: resting,
+      lowHr: resting - 2 - Math.floor(r() * 3),
+      highHr: Math.round(r() < 0.55 ? 150 + r() * 28 : 100 + r() * 30),
+      sleepScore: slept ? score : null,
+      sleepQuality: slept ? sleepQuality(score) : null,
+      sleepSec: slept ? Math.round((5.6 + (score - 42) / 55 * 2.4 + (r() - 0.5) * 0.8) * 3600) : null,
+    })
+  }
+  return days
 }
 
 /**

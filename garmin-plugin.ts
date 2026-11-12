@@ -1,7 +1,8 @@
 // Dev-server endpoints that connect Runnering to Garmin Connect and Supabase.
 //
-//   GET  /api/garmin       the synced data: runs and races from Supabase, profile
-//                          from data/garmin.json; 404 before the first sync
+//   GET  /api/garmin       the synced data: runs and races from Supabase; profile,
+//                          daily heart rate and sleep from data/garmin.json;
+//                          404 before the first sync
 //   POST /api/garmin/sync  runs scripts/garmin_sync.py, then answers with its result
 //
 // Runs and races are read from the runs and races tables of the Supabase
@@ -214,7 +215,7 @@ function handler(config: ResolvedConfig): Connect.NextHandleFunction {
     ])
     if (!data && !runs.rows.length && !races.rows.length) return send(res, 404, { error: 'not_synced', lastAttempt })
     const savedAt = [runs.savedAt, races.savedAt].filter(Boolean).sort().pop()
-    const base = data ?? { version: 1, syncedAt: savedAt ?? new Date().toISOString(), profile: {} }
+    const base = data ?? { version: 1, syncedAt: savedAt ?? new Date().toISOString(), profile: {}, health: [] }
     return send(res, 200, {
       ...base,
       runs: runs.rows,

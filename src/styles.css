@@ -343,6 +343,40 @@ svg.chart text { fill: var(--muted); font-size: 11px; font-family: inherit; }
 .tod { display: grid; grid-template-columns: 120px minmax(0, 1fr) 76px; gap: 14px; align-items: center; padding: 12px 0; font-size: 14px; }
 .tod .num { text-align: right; }
 
+/* ---- heart rate and sleep (dashboard) ------------------------------------- */
+.health { margin-top: 34px; }
+.health-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; margin-bottom: 16px; }
+.health-head .card-title { font-size: 19px; }
+.health-head p { font-size: 14px; margin-top: 4px; }
+.health-range { width: min(100%, 340px); }
+.health-range button { height: 34px; font-size: 13.5px; }
+.health-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; align-items: start; }
+.hc { min-width: 0; }
+.hc-figures { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px 24px; flex-wrap: wrap; margin: 16px 0 14px; }
+.hc-figures p { font-size: 13.5px; margin-top: 2px; }
+.hc-stats { display: flex; gap: 26px; margin: 0; }
+.hc-stats dt { font-size: 12.5px; color: var(--muted); }
+.hc-stats dd { margin: 2px 0 0; font-size: 18px; font-weight: 600; color: var(--text); }
+.hc-plot { position: relative; border-radius: var(--r-sm); touch-action: pan-y; }
+.hc-plot svg.chart { width: auto; }
+.hc-plot svg text.num { font-variant-numeric: tabular-nums; }
+.hc-none { color: var(--muted); font-size: 14px; padding: 28px 0; }
+.hc-tip { position: absolute; top: 2px; z-index: 2; pointer-events: none; white-space: nowrap; padding: 8px 11px; border-radius: var(--r-sm); background: var(--panel-3); border: 1px solid var(--line-2); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4); font-size: 12.5px; }
+.hc-tip-title { color: var(--muted); margin-bottom: 4px; }
+.hc-tip-row { display: flex; align-items: center; gap: 7px; color: var(--soft); line-height: 1.6; }
+.hc-tip-row b { color: var(--text); font-weight: 600; font-size: 13.5px; }
+.hc-tip-row i { width: 10px; height: 2px; border-radius: 1px; background: var(--c); flex: none; }
+.hc-tip-row.sub { padding-left: 17px; }
+.hc-note { font-size: 13px; margin-top: 10px; max-width: 62ch; }
+.hc-table { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
+.hc-table summary { cursor: pointer; color: var(--soft); font-size: 13.5px; width: fit-content; }
+.hc-table summary:hover { color: var(--text); }
+.hc-scroll { max-height: 260px; overflow: auto; margin-top: 10px; }
+.hc-table table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.hc-table th { position: sticky; top: 0; background: var(--panel); text-align: left; font-weight: 500; color: var(--muted); padding: 6px 10px 6px 0; }
+.hc-table td { padding: 6px 10px 6px 0; border-top: 1px solid var(--line); color: var(--soft); }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
 /* ---- races ------------------------------------------------------------ */
 .season { position: relative; height: 96px; margin: 52px 60px 4px; }
 .season-line { position: absolute; left: -40px; right: -40px; top: 22px; height: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.1); }
@@ -448,6 +482,8 @@ svg.chart text { fill: var(--muted); font-size: 11px; font-family: inherit; }
   .who-stats div { padding: 0 18px; }
   .who-stats div:first-child { padding-left: 0; }
   .zone-table { grid-template-columns: 1fr 1fr; }
+  .health-grid { grid-template-columns: minmax(0, 1fr); }
+  .health-range { width: 100%; }
 }
 @media (max-width: 900px) {
   .head-actions { align-items: flex-start; }
