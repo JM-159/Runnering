@@ -4,8 +4,8 @@ The Runnering dev server runs this when you press Sync. It signs in with the tok
 that garmin-mcp-auth saved (~/.garminconnect, or $GARMINTOKENS), so it never
 asks for or stores your password. It only reads from Garmin.
 
-When .env holds SUPABASE_URL and SUPABASE_SECRET_KEY, every run is also saved
-to the runs table in that Supabase project.
+When .env holds SUPABASE_URL and SUPABASE_SECRET_KEY, every run and race is
+also saved to the runs and races tables in that Supabase project.
 
 Prints one line of JSON describing the result, for the dev server to pass on.
 Exit code 0 means the data file was written.
@@ -22,6 +22,7 @@ import statistics
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -303,6 +304,7 @@ def fetch_races(garmin, runs: list[dict], existing: list[dict], today: dt.date) 
             run = race_run(race, runs)
             if run:
                 run["kind"] = "race"
+            race["runId"] = run["id"] if run else None
             race["resultSec"] = (run.get("timerSec") or run["movingSec"]) if run else None
             race["status"] = "completed" if run else "upcoming"  # past without a result: Runnering asks for one
     return sorted(races.values(), key=lambda r: r["date"])
@@ -416,23 +418,39 @@ def supabase_row(run: dict, synced_at: str) -> dict:
     }
 
 
-def push_runs(runs: list[dict], synced_at: str) -> int | None:
-    """Insert or update every run in Supabase. Returns how many, or None while Supabase isn't set up."""
-    settings = supabase_settings()
-    if not settings:
-        return None
-    url, key = settings
-    headers = {
-        "apikey": key,
-        "Content-Type": "application/json",
-        "Prefer": "resolution=merge-duplicates,return=minimal",
+def race_row(race: dict, synced_at: str) -> dict:
+    """One race as a row of the races table."""
+    return {
+        "id": race["id"],
+        "name": race["name"],
+        "race_date": race["date"],
+        "start_time": race.get("startTime") or None,
+        "location": race.get("location") or None,
+        "distance_km": race.get("distanceKm") or None,  # 0 means Garmin gave no distance
+        "goal_sec": race.get("goalSec"),
+        "priority": race.get("priority") or "B",
+        "status": race.get("status") or "upcoming",
+        "result_sec": race.get("resultSec"),
+        "run_id": race.get("runId"),
+        "synced_at": synced_at,
     }
-    if key.startswith("eyJ"):  # an older service_role key is a JWT and also goes here
-        headers["Authorization"] = f"Bearer {key}"
-    rows = [supabase_row(r, synced_at) for r in runs if re.fullmatch(r"g\d+", r["id"])]
-    for i in range(0, len(rows), PUSH_BATCH):
-        body = json.dumps(rows[i:i + PUSH_BATCH]).encode("utf-8")
-        request = urllib.request.Request(f"{url}/rest/v1/runs?on_conflict=id", data=body, headers=headers, method="POST")
+
+
+class Supabase:
+    """The few REST calls the sync needs, made with the secret key from .env."""
+
+    def __init__(self, url: str, key: str):
+        self.url = url
+        self.headers = {"apikey": key, "Content-Type": "application/json", "Prefer": "return=minimal"}
+        if key.startswith("eyJ"):  # an older service_role key is a JWT and also goes here
+            self.headers["Authorization"] = f"Bearer {key}"
+
+    def call(self, method: str, path: str, body: Any = None, prefer: str = "") -> None:
+        headers = dict(self.headers)
+        if prefer:
+            headers["Prefer"] = f"{prefer},return=minimal"
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        request = urllib.request.Request(f"{self.url}/rest/v1/{path}", data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(request, timeout=60) as response:
                 response.read()
@@ -445,11 +463,41 @@ def push_runs(runs: list[dict], synced_at: str) -> int | None:
             if err.code in (401, 403):
                 raise SyncError("supabase", "the key in .env wasn't accepted. Copy the secret key again from Supabase (Project Settings, API Keys).") from err
             if err.code == 404:
-                raise SyncError("supabase", "this Supabase project has no runs table.") from err
+                raise SyncError("supabase", f"this Supabase project has no {path.split('?')[0]} table.") from err
             raise SyncError("supabase", f"Supabase answered {err.code}: {str(detail)[:160]}") from err
         except (urllib.error.URLError, TimeoutError, OSError) as err:
             raise SyncError("supabase", "couldn't reach Supabase. Check your internet connection.") from err
-    return len(rows)
+
+    def upsert(self, table: str, rows: list[dict]) -> None:
+        for i in range(0, len(rows), PUSH_BATCH):
+            self.call("POST", f"{table}?on_conflict=id", rows[i:i + PUSH_BATCH], prefer="resolution=merge-duplicates")
+
+    def delete_others(self, table: str, keep_ids: list[str]) -> None:
+        """Remove rows whose id isn't in keep_ids."""
+        quoted = ",".join('"' + i.replace('"', '') + '"' for i in keep_ids)
+        self.call("DELETE", f"{table}?id=not.in.({urllib.parse.quote(quoted, safe=',')})")
+
+
+def push_to_supabase(runs: list[dict], races: list[dict], synced_at: str) -> tuple[int, int] | None:
+    """Save every run and race to Supabase. Returns (runs, races) saved, or None while Supabase isn't set up."""
+    settings = supabase_settings()
+    if not settings:
+        return None
+    db = Supabase(*settings)
+    run_rows = [supabase_row(r, synced_at) for r in runs if re.fullmatch(r"g\d+", r["id"])]
+    db.upsert("runs", run_rows)
+    # Runs go first: a finished race points at its run.
+    saved_runs = {row["id"] for row in run_rows}
+    race_rows = [race_row(r, synced_at) for r in races if str(r.get("id", "")).startswith("g-")]
+    for row in race_rows:
+        if row["run_id"] not in saved_runs:
+            row["run_id"] = None
+    db.upsert("races", race_rows)
+    # Garmin's calendar is the truth for races, so ones removed there go here too.
+    # An empty list is more likely a hiccup than an empty calendar, so it removes nothing.
+    if race_rows:
+        db.delete_others("races", [row["id"] for row in race_rows])
+    return len(run_rows), len(race_rows)
 
 
 # ---- main -------------------------------------------------------------------
@@ -535,11 +583,13 @@ def main(args: argparse.Namespace) -> dict:
     os.replace(tmp, args.out)
 
     # The local file is saved either way; Supabase is a copy.
-    supabase_runs = None
+    supabase_runs = supabase_races = None
     try:
-        supabase_runs = push_runs(run_list, payload["syncedAt"])
+        saved = push_to_supabase(run_list, races, payload["syncedAt"])
+        if saved:
+            supabase_runs, supabase_races = saved
     except SyncError as err:
-        warnings.append(f"Runs weren't saved to Supabase: {err.message}")
+        warnings.append(f"Runs and races weren't fully saved to Supabase: {err.message}")
 
     return {
         "ok": True,
@@ -549,6 +599,7 @@ def main(args: argparse.Namespace) -> dict:
         "weatherAdded": weather_found,
         "weatherLeft": weather_left,
         "supabaseRuns": supabase_runs,
+        "supabaseRaces": supabase_races,
         "warnings": warnings,
     }
 
