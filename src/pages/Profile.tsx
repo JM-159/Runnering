@@ -110,7 +110,7 @@ export default function Profile() {
             {source === 'garmin' ? (
               <p className="sec">
                 Runs, races and the details above come from Garmin Connect, synced {garmin ? fmtDate(new Date(garmin.syncedAt), 'medium') : ''}.
-                They are saved in the data folder inside Runnering on this PC{savedToSupabase(garmin?.lastAttempt)}.
+                They are saved in the data folder inside Runnering on this PC{savedToSupabase(garmin?.lastAttempt)}.{garmin?.runsFrom === 'supabase' && ' The runs you see here are read from Supabase.'}{' '}
                 Changes you make here stay in this browser and never go back to Garmin.
               </p>
             ) : (

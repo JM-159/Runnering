@@ -1,7 +1,13 @@
-// Dev-server endpoints that connect Runnering to Garmin Connect.
+// Dev-server endpoints that connect Runnering to Garmin Connect and Supabase.
 //
-//   GET  /api/garmin       the last synced data (data/garmin.json), or 404
+//   GET  /api/garmin       the synced data: runs from Supabase, races and profile
+//                          from data/garmin.json; 404 before the first sync
 //   POST /api/garmin/sync  runs scripts/garmin_sync.py, then answers with its result
+//
+// Runs are read from the runs table of the Supabase project in .env
+// (SUPABASE_URL and SUPABASE_SECRET_KEY). The key stays here on the server and
+// never reaches the browser. Without it, or when Supabase can't be reached,
+// runs come from data/garmin.json, which every sync also writes.
 //
 // The sync script needs the Python environment that has garminconnect
 // installed (the garmin_mcp one). Point GARMIN_PYTHON at another python.exe
@@ -11,12 +17,16 @@ import { spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
-import type { Connect, Plugin } from 'vite'
+import { loadEnv, type Connect, type Plugin, type ResolvedConfig } from 'vite'
 
 const PYTHON = process.env.GARMIN_PYTHON || 'D:\\garmin_mcp\\.venv\\Scripts\\python.exe'
 const SYNC_TIMEOUT_MS = 10 * 60 * 1000
+const SUPABASE_TIMEOUT_MS = 10 * 1000
+const SUPABASE_PAGE = 1000 // Supabase returns at most 1000 rows per request
 
 interface SyncResult { ok: boolean; [key: string]: unknown }
+interface SupabaseConfig { url: string; key: string }
+interface GarminFile { runs?: unknown[]; [key: string]: unknown }
 
 function send(res: ServerResponse, status: number, body: unknown) {
   res.statusCode = status
@@ -64,23 +74,123 @@ function runSync(script: string, dataFile: string, full: boolean): Promise<SyncR
 
 function readJson(file: string): unknown {
   // Strip a byte-order mark: Windows PowerShell adds one when it writes UTF-8.
-  try { return JSON.parse(readFileSync(file, 'utf-8').replace(/^﻿/, '')) } catch { return null }
+  try { return JSON.parse(readFileSync(file, 'utf-8').replace(/^\uFEFF/, '')) } catch { return null }
 }
 
-function handler(root: string): Connect.NextHandleFunction {
+// ---- Supabase -----------------------------------------------------------------
+
+/** The project URL and secret key from .env (or the environment), or null when not set up. */
+function supabaseConfig(config: ResolvedConfig): SupabaseConfig | null {
+  const env = loadEnv(config.mode, typeof config.envDir === 'string' ? config.envDir : config.root, '')
+  const url = (process.env.SUPABASE_URL || env.SUPABASE_URL || '').replace(/\/+$/, '')
+  const key = process.env.SUPABASE_SECRET_KEY || env.SUPABASE_SECRET_KEY || ''
+  return url && key ? { url, key } : null
+}
+
+type Row = Record<string, unknown>
+const num = (v: unknown) => (v === null || v === undefined ? null : Number(v))
+
+/** A row of the runs table, back in the shape the app uses (src/lib/types.ts, Run). */
+function toRun(r: Row) {
+  return {
+    id: r.id,
+    start: String(r.start_local).slice(0, 16), // 2026-11-11T19:06:00 -> 2026-11-11T19:06
+    name: r.name,
+    place: r.place,
+    surface: r.surface,
+    kind: r.kind,
+    distanceKm: Number(r.distance_km),
+    movingSec: Number(r.moving_sec),
+    elapsedSec: num(r.elapsed_sec) ?? Number(r.moving_sec),
+    timerSec: num(r.timer_sec),
+    avgHr: num(r.avg_hr),
+    maxHr: num(r.max_hr),
+    cadence: num(r.cadence_spm),
+    strideM: num(r.stride_m),
+    gctMs: num(r.ground_contact_ms),
+    vertOscCm: num(r.vertical_oscillation_cm),
+    elevGainM: num(r.elevation_gain_m),
+    tempC: num(r.temp_c),
+    calories: num(r.calories) ?? 0,
+    zones: Array.isArray(r.hr_zone_sec) ? r.hr_zone_sec.map(Number) : null,
+    vo2max: num(r.vo2max),
+    efforts: r.efforts && typeof r.efforts === 'object' ? r.efforts : {},
+    effect: r.training_effect ?? null,
+    event: r.event_type ?? null,
+  }
+}
+
+/** Every run in Supabase, newest first, plus when the latest one was saved there. */
+async function fetchRuns(sb: SupabaseConfig): Promise<{ runs: ReturnType<typeof toRun>[]; savedAt: string | null }> {
+  const headers: Record<string, string> = { apikey: sb.key, Accept: 'application/json' }
+  if (sb.key.startsWith('eyJ')) headers.Authorization = `Bearer ${sb.key}` // an older service_role key is a JWT
+  const runs: ReturnType<typeof toRun>[] = []
+  let savedAt: string | null = null
+  for (let from = 0; ; from += SUPABASE_PAGE) {
+    let res: Response
+    try {
+      res = await fetch(`${sb.url}/rest/v1/runs?select=*&order=start_local.desc,id.desc&limit=${SUPABASE_PAGE}&offset=${from}`, {
+        headers,
+        signal: AbortSignal.timeout(SUPABASE_TIMEOUT_MS),
+      })
+    } catch {
+      throw new Error("couldn't reach Supabase")
+    }
+    if (res.status === 401 || res.status === 403) throw new Error("Supabase didn't accept the key in .env")
+    if (!res.ok) throw new Error(`Supabase answered ${res.status}`)
+    const rows = (await res.json()) as Row[]
+    for (const row of rows) {
+      runs.push(toRun(row))
+      if (typeof row.synced_at === 'string' && (!savedAt || row.synced_at > savedAt)) savedAt = row.synced_at
+    }
+    if (rows.length < SUPABASE_PAGE) return { runs, savedAt }
+  }
+}
+
+// ---- endpoints ------------------------------------------------------------------
+
+function handler(config: ResolvedConfig): Connect.NextHandleFunction {
+  const root = config.root
   const dataFile = path.join(root, 'data', 'garmin.json')
   const statusFile = path.join(root, 'data', 'last-sync.json')
   const script = path.join(root, 'scripts', 'garmin_sync.py')
   let running: Promise<SyncResult> | null = null
 
+  async function getData(res: ServerResponse) {
+    // lastAttempt: the most recent sync, manual or daily, including failures.
+    const lastAttempt = readJson(statusFile)
+    const data = readJson(dataFile) as GarminFile | null
+    const local = Array.isArray(data?.runs) ? data.runs : []
+    // Read on every request, so a key added to .env counts without a restart.
+    const sb = supabaseConfig(config)
+    let runs: unknown[] = local
+    let runsFrom: 'supabase' | 'file' = 'file'
+    let runsNote: string | undefined
+    let savedAt: string | null = null
+    if (sb) {
+      try {
+        const remote = await fetchRuns(sb)
+        if (remote.runs.length || !local.length) {
+          runs = remote.runs
+          runsFrom = 'supabase'
+          savedAt = remote.savedAt
+        } else {
+          runsNote = 'Supabase has no runs yet, so these are the runs saved on this PC. Press Sync to save them there.'
+        }
+      } catch (e) {
+        runsNote = `Couldn't read runs from Supabase (${(e as Error).message}), so these are the runs saved on this PC.`
+      }
+    }
+    if (!data && !runs.length) return send(res, 404, { error: 'not_synced', lastAttempt })
+    const base = data ?? { version: 1, syncedAt: savedAt ?? new Date().toISOString(), races: [], profile: {} }
+    return send(res, 200, { ...base, runs, runsFrom, runsNote, lastAttempt })
+  }
+
   return (req, res, next) => {
     const url = (req.url || '/').split('?')[0]
     if (req.method === 'GET' && (url === '/' || url === '')) {
-      // lastAttempt: the most recent sync, manual or daily, including failures.
-      const lastAttempt = readJson(statusFile)
-      const data = readJson(dataFile)
-      if (!data) return send(res, 404, { error: 'not_synced', lastAttempt })
-      return send(res, 200, { ...(data as object), lastAttempt })
+      getData(res).catch(e => send(res, 500, { error: 'failed', message: String((e as Error)?.message ?? e) }))
+      return
     }
     if (req.method === 'POST' && url === '/sync') {
       if (!sameOrigin(req)) return send(res, 403, { ok: false, error: 'forbidden', message: 'Sync can only be started from Runnering.' })
@@ -98,10 +208,10 @@ export function garminSync(): Plugin {
   return {
     name: 'runnering-garmin-sync',
     configureServer(server) {
-      server.middlewares.use('/api/garmin', handler(server.config.root))
+      server.middlewares.use('/api/garmin', handler(server.config))
     },
     configurePreviewServer(server) {
-      server.middlewares.use('/api/garmin', handler(server.config.root))
+      server.middlewares.use('/api/garmin', handler(server.config))
     },
   }
 }

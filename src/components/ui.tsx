@@ -46,11 +46,13 @@ export function SyncStatus() {
   }, [])
   const last = garmin?.lastAttempt
   const failed = !!last && !last.ok && new Date(last.at) > new Date(garmin!.syncedAt)
+  const note = garmin?.runsNote
   const text = sync.message
     ?? (failed ? `${last!.source === 'scheduled' ? 'Daily sync' : 'Last sync'} failed ${ago(last!.at)}. ${last!.message ?? ''}`.trim()
-      : garmin ? `Garmin synced ${ago(garmin.syncedAt)}` : null)
+      : note ?? (garmin ? `Garmin synced ${ago(garmin.syncedAt)}` : null))
   if (!text) return null
-  return <p className={`sync-status${sync.error || (!sync.message && failed) ? ' bad' : ''}`} role="status">{text}</p>
+  const bad = sync.message ? sync.error : failed || !!note
+  return <p className={`sync-status${bad ? ' bad' : ''}`} role="status">{text}</p>
 }
 
 export function Modal(props: { title: string; onClose: () => void; onSubmit: () => void; submitLabel: string; children: ReactNode }) {
