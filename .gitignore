@@ -1,0 +1,6 @@
+node_modules
+dist
+# Your synced Garmin data: personal, stays on this PC
+data/
+# Claude Code's per-machine settings
+.claude/settings.local.json

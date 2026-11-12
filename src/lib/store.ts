@@ -1,0 +1,72 @@
+// The app's shared state, as seen by pages. The provider that fills it in
+// lives in provider.tsx; keeping the context here, with no other imports,
+// means editing data code never swaps the context out from under the pages.
+
+import { createContext, useContext, useEffect, useState } from 'react'
+import type { GarminData, PlannedRun, Profile, Race, Run } from './types'
+
+/** What is kept in this browser's localStorage: the user's own edits. */
+export interface Saved {
+  anchor: string
+  profile: Profile
+  /** Races added or edited in Runnering. A Garmin race edited here is stored with its Garmin id. */
+  races: Race[]
+  planned: PlannedRun[]
+  userRuns: Run[]
+  hiddenRunIds: string[]
+  hiddenRaceIds: string[]
+  /** Set once the profile has been filled in from Garmin. */
+  profileSource?: 'garmin'
+}
+
+export interface SyncState {
+  busy: boolean
+  message: string | null
+  error: boolean
+}
+
+export interface Store extends Saved {
+  today: Date
+  /** 'loading' until the app knows whether Garmin data exists. */
+  source: 'loading' | 'sample' | 'garmin'
+  garmin: GarminData | null
+  /** Garmin (or sample) runs plus the user's own, newest first. */
+  runs: Run[]
+  sync: SyncState
+  runSync: (full?: boolean) => Promise<void>
+  update: (patch: Partial<Saved>) => void
+  addRun: (run: Run) => void
+  removeRun: (id: string) => void
+  saveRace: (race: Race) => void
+  removeRace: (id: string) => void
+  reset: () => void
+}
+
+export const StoreContext = createContext<Store | null>(null)
+
+export function useStore(): Store {
+  const s = useContext(StoreContext)
+  if (!s) throw new Error('useStore must be used inside StoreProvider')
+  return s
+}
+
+export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
+
+// ---- tiny hash router ----------------------------------------------------
+
+export function useRoute(): string[] {
+  const read = () => window.location.hash.replace(/^#\/?/, '').split('/').filter(Boolean)
+  const [parts, setParts] = useState(read)
+  useEffect(() => {
+    let page = read()[0]
+    const on = () => {
+      const next = read()
+      if (next[0] !== page) window.scrollTo(0, 0) // new page, not a selection within one
+      page = next[0]
+      setParts(next)
+    }
+    window.addEventListener('hashchange', on)
+    return () => window.removeEventListener('hashchange', on)
+  }, [])
+  return parts
+}

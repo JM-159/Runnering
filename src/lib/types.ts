@@ -1,0 +1,120 @@
+import type { Units } from './format'
+
+export type RunKind = 'easy' | 'long' | 'tempo' | 'intervals' | 'race' | 'recovery'
+export type EffortKey = '1k' | '1mi' | '5k' | '10k' | 'half' | 'full'
+
+export interface Run {
+  id: string
+  /** Local start time, ISO without timezone: 2026-10-19T19:09 */
+  start: string
+  name: string
+  place: string
+  surface: 'outdoor' | 'treadmill'
+  kind: RunKind
+  distanceKm: number
+  movingSec: number
+  elapsedSec: number
+  avgHr: number | null
+  cadence: number | null // steps per minute
+  strideM: number | null
+  gctMs: number | null // ground contact time
+  vertOscCm: number | null
+  elevGainM: number | null
+  tempC: number | null
+  calories: number
+  /** Seconds spent in heart-rate zones 1 to 5. */
+  zones: number[] | null
+  vo2max: number | null
+  /** Fastest time (seconds) over each standard distance inside this run. */
+  efforts: Partial<Record<EffortKey, number>>
+  userAdded?: boolean
+  /** Garmin's training-effect label, e.g. AEROBIC_BASE. */
+  effect?: string | null
+}
+
+/** What scripts/garmin_sync.py writes to data/garmin.json. */
+export interface GarminData {
+  version: number
+  syncedAt: string
+  runs: Run[]
+  races: Race[]
+  profile: Partial<Profile>
+  /** The most recent sync attempt (data/last-sync.json), added by the dev server. */
+  lastAttempt?: { at: string; source: 'manual' | 'scheduled'; ok: boolean; message?: string } | null
+}
+
+export const EFFECT_LABEL: Record<string, string> = {
+  RECOVERY: 'Recovery',
+  AEROBIC_BASE: 'Aerobic base',
+  TEMPO: 'Tempo',
+  LACTATE_THRESHOLD: 'Lactate threshold',
+  THRESHOLD: 'Threshold',
+  VO2MAX: 'VO₂ max',
+  ANAEROBIC_CAPACITY: 'Anaerobic',
+  SPEED: 'Speed',
+  SPRINT: 'Sprint',
+}
+
+export interface Race {
+  id: string
+  name: string
+  date: string // YYYY-MM-DD
+  startTime: string // HH:MM
+  location: string
+  distanceKm: number
+  goalSec: number | null
+  priority: 'A' | 'B' | 'C'
+  status: 'upcoming' | 'completed'
+  resultSec: number | null
+}
+
+export interface PlannedRun {
+  id: string
+  date: string // YYYY-MM-DD
+  kind: RunKind
+  distanceKm: number
+  note: string
+}
+
+export interface Profile {
+  name: string
+  dob: string // YYYY-MM-DD
+  sex: 'male' | 'female' | 'unspecified'
+  heightCm: number
+  weightKg: number
+  restingHr: number
+  maxHr: number
+  units: Units
+  weekStart: 0 | 1
+}
+
+export const KIND_LABEL: Record<RunKind, string> = {
+  easy: 'Easy run',
+  long: 'Long run',
+  tempo: 'Tempo',
+  intervals: 'Intervals',
+  race: 'Race',
+  recovery: 'Recovery',
+}
+
+export const EFFORTS: { key: EffortKey; label: string; km: number }[] = [
+  { key: '1k', label: '1 km', km: 1 },
+  { key: '1mi', label: '1 mile', km: 1.609344 },
+  { key: '5k', label: '5 km', km: 5 },
+  { key: '10k', label: '10 km', km: 10 },
+  { key: 'half', label: 'Half marathon', km: 21.0975 },
+  { key: 'full', label: 'Marathon', km: 42.195 },
+]
+
+export const RACE_DISTANCES = [
+  { label: '5 km', km: 5 },
+  { label: '10 km', km: 10 },
+  { label: 'Half marathon', km: 21.1 },
+  { label: 'Marathon', km: 42.2 },
+]
+
+export function distanceName(km: number): string {
+  if (Math.abs(km - 42.2) < 0.3) return 'Marathon'
+  if (Math.abs(km - 21.1) < 0.2) return 'Half marathon'
+  return `${Number(km.toFixed(1))} km`
+}
