@@ -46,7 +46,7 @@ export function SyncStatus() {
   }, [])
   const last = garmin?.lastAttempt
   const failed = !!last && !last.ok && new Date(last.at) > new Date(garmin!.syncedAt)
-  const note = garmin?.runsNote
+  const note = garmin?.supabaseNote
   const text = sync.message
     ?? (failed ? `${last!.source === 'scheduled' ? 'Daily sync' : 'Last sync'} failed ${ago(last!.at)}. ${last!.message ?? ''}`.trim()
       : note ?? (garmin ? `Garmin synced ${ago(garmin.syncedAt)}` : null))

@@ -1,13 +1,13 @@
 // Dev-server endpoints that connect Runnering to Garmin Connect and Supabase.
 //
-//   GET  /api/garmin       the synced data: runs from Supabase, races and profile
+//   GET  /api/garmin       the synced data: runs and races from Supabase, profile
 //                          from data/garmin.json; 404 before the first sync
 //   POST /api/garmin/sync  runs scripts/garmin_sync.py, then answers with its result
 //
-// Runs are read from the runs table of the Supabase project in .env
-// (SUPABASE_URL and SUPABASE_SECRET_KEY). The key stays here on the server and
-// never reaches the browser. Without it, or when Supabase can't be reached,
-// runs come from data/garmin.json, which every sync also writes.
+// Runs and races are read from the runs and races tables of the Supabase
+// project in .env (SUPABASE_URL and SUPABASE_SECRET_KEY). The key stays here on
+// the server and never reaches the browser. Without it, or when Supabase can't
+// be reached, they come from data/garmin.json, which every sync also writes.
 //
 // The sync script needs the Python environment that has garminconnect
 // installed (the garmin_mcp one). Point GARMIN_PYTHON at another python.exe
@@ -26,7 +26,7 @@ const SUPABASE_PAGE = 1000 // Supabase returns at most 1000 rows per request
 
 interface SyncResult { ok: boolean; [key: string]: unknown }
 interface SupabaseConfig { url: string; key: string }
-interface GarminFile { runs?: unknown[]; [key: string]: unknown }
+interface GarminFile { runs?: unknown[]; races?: unknown[]; [key: string]: unknown }
 
 function send(res: ServerResponse, status: number, body: unknown) {
   res.statusCode = status
@@ -120,16 +120,33 @@ function toRun(r: Row) {
   }
 }
 
-/** Every run in Supabase, newest first, plus when the latest one was saved there. */
-async function fetchRuns(sb: SupabaseConfig): Promise<{ runs: ReturnType<typeof toRun>[]; savedAt: string | null }> {
+/** A row of the races table, back in the shape the app uses (src/lib/types.ts, Race). */
+function toRace(r: Row) {
+  return {
+    id: r.id,
+    name: r.name,
+    date: String(r.race_date), // 2026-12-07
+    startTime: r.start_time ? String(r.start_time).slice(0, 5) : '', // 07:30:00 -> 07:30
+    location: r.location ?? '',
+    distanceKm: num(r.distance_km) ?? 0, // 0: Garmin gave no distance
+    goalSec: num(r.goal_sec),
+    priority: r.priority,
+    status: r.status,
+    resultSec: num(r.result_sec),
+    runId: r.run_id ?? null,
+  }
+}
+
+/** Every row of a table in the order given, mapped to the app's shape, plus when the latest one was saved there. */
+async function fetchAll<T>(sb: SupabaseConfig, table: string, order: string, map: (row: Row) => T): Promise<{ rows: T[]; savedAt: string | null }> {
   const headers: Record<string, string> = { apikey: sb.key, Accept: 'application/json' }
   if (sb.key.startsWith('eyJ')) headers.Authorization = `Bearer ${sb.key}` // an older service_role key is a JWT
-  const runs: ReturnType<typeof toRun>[] = []
+  const out: T[] = []
   let savedAt: string | null = null
   for (let from = 0; ; from += SUPABASE_PAGE) {
     let res: Response
     try {
-      res = await fetch(`${sb.url}/rest/v1/runs?select=*&order=start_local.desc,id.desc&limit=${SUPABASE_PAGE}&offset=${from}`, {
+      res = await fetch(`${sb.url}/rest/v1/${table}?select=*&order=${order}&limit=${SUPABASE_PAGE}&offset=${from}`, {
         headers,
         signal: AbortSignal.timeout(SUPABASE_TIMEOUT_MS),
       })
@@ -137,14 +154,42 @@ async function fetchRuns(sb: SupabaseConfig): Promise<{ runs: ReturnType<typeof 
       throw new Error("couldn't reach Supabase")
     }
     if (res.status === 401 || res.status === 403) throw new Error("Supabase didn't accept the key in .env")
+    if (res.status === 404) throw new Error(`Supabase has no ${table} table`)
     if (!res.ok) throw new Error(`Supabase answered ${res.status}`)
     const rows = (await res.json()) as Row[]
     for (const row of rows) {
-      runs.push(toRun(row))
+      out.push(map(row))
       if (typeof row.synced_at === 'string' && (!savedAt || row.synced_at > savedAt)) savedAt = row.synced_at
     }
-    if (rows.length < SUPABASE_PAGE) return { runs, savedAt }
+    if (rows.length < SUPABASE_PAGE) return { rows: out, savedAt }
   }
+}
+
+/** What the app shows for one table: Supabase's rows, or the file's and why. */
+interface Read { rows: unknown[]; from: 'supabase' | 'file'; savedAt: string | null; empty?: boolean; error?: string }
+
+/** Supabase's rows, unless Supabase isn't set up, can't be read, or is still empty while this PC has some. */
+async function readTable<T>(sb: SupabaseConfig | null, local: unknown[], load: (sb: SupabaseConfig) => Promise<{ rows: T[]; savedAt: string | null }>): Promise<Read> {
+  if (!sb) return { rows: local, from: 'file', savedAt: null }
+  try {
+    const remote = await load(sb)
+    if (remote.rows.length || !local.length) return { rows: remote.rows, from: 'supabase', savedAt: remote.savedAt }
+    return { rows: local, from: 'file', savedAt: null, empty: true }
+  } catch (e) {
+    return { rows: local, from: 'file', savedAt: null, error: (e as Error).message }
+  }
+}
+
+const both = (names: string[], word: string) => names.join(` ${word} `)
+
+/** One line for the app's status when some data came from this PC although Supabase is set up. */
+function fallbackNote(reads: Record<string, Read>): string | undefined {
+  const failed = Object.keys(reads).filter(name => reads[name].error)
+  const empty = Object.keys(reads).filter(name => reads[name].empty)
+  const lines: string[] = []
+  if (failed.length) lines.push(`Couldn't read ${both(failed, 'or')} from Supabase (${reads[failed[0]].error}), so these are the ${both(failed, 'and')} saved on this PC.`)
+  if (empty.length) lines.push(`Supabase has no ${both(empty, 'or')} yet, so these are the ${both(empty, 'and')} saved on this PC. Press Sync to save them there.`)
+  return lines.length ? lines.join(' ') : undefined
 }
 
 // ---- endpoints ------------------------------------------------------------------
@@ -160,30 +205,25 @@ function handler(config: ResolvedConfig): Connect.NextHandleFunction {
     // lastAttempt: the most recent sync, manual or daily, including failures.
     const lastAttempt = readJson(statusFile)
     const data = readJson(dataFile) as GarminFile | null
-    const local = Array.isArray(data?.runs) ? data.runs : []
+    const list = (v: unknown) => (Array.isArray(v) ? v : [])
     // Read on every request, so a key added to .env counts without a restart.
     const sb = supabaseConfig(config)
-    let runs: unknown[] = local
-    let runsFrom: 'supabase' | 'file' = 'file'
-    let runsNote: string | undefined
-    let savedAt: string | null = null
-    if (sb) {
-      try {
-        const remote = await fetchRuns(sb)
-        if (remote.runs.length || !local.length) {
-          runs = remote.runs
-          runsFrom = 'supabase'
-          savedAt = remote.savedAt
-        } else {
-          runsNote = 'Supabase has no runs yet, so these are the runs saved on this PC. Press Sync to save them there.'
-        }
-      } catch (e) {
-        runsNote = `Couldn't read runs from Supabase (${(e as Error).message}), so these are the runs saved on this PC.`
-      }
-    }
-    if (!data && !runs.length) return send(res, 404, { error: 'not_synced', lastAttempt })
-    const base = data ?? { version: 1, syncedAt: savedAt ?? new Date().toISOString(), races: [], profile: {} }
-    return send(res, 200, { ...base, runs, runsFrom, runsNote, lastAttempt })
+    const [runs, races] = await Promise.all([
+      readTable(sb, list(data?.runs), s => fetchAll(s, 'runs', 'start_local.desc,id.desc', toRun)),
+      readTable(sb, list(data?.races), s => fetchAll(s, 'races', 'race_date.asc,id.asc', toRace)),
+    ])
+    if (!data && !runs.rows.length && !races.rows.length) return send(res, 404, { error: 'not_synced', lastAttempt })
+    const savedAt = [runs.savedAt, races.savedAt].filter(Boolean).sort().pop()
+    const base = data ?? { version: 1, syncedAt: savedAt ?? new Date().toISOString(), profile: {} }
+    return send(res, 200, {
+      ...base,
+      runs: runs.rows,
+      races: races.rows,
+      runsFrom: runs.from,
+      racesFrom: races.from,
+      supabaseNote: fallbackNote({ runs, races }),
+      lastAttempt,
+    })
   }
 
   return (req, res, next) => {

@@ -110,7 +110,7 @@ export default function Profile() {
             {source === 'garmin' ? (
               <p className="sec">
                 Runs, races and the details above come from Garmin Connect, synced {garmin ? fmtDate(new Date(garmin.syncedAt), 'medium') : ''}.
-                They are saved in the data folder inside Runnering on this PC{savedToSupabase(garmin?.lastAttempt)}.{garmin?.runsFrom === 'supabase' && ' The runs you see here are read from Supabase.'}{' '}
+                They are saved in the data folder inside Runnering on this PC{savedToSupabase(garmin?.lastAttempt)}.{readFromSupabase(garmin)}{' '}
                 Changes you make here stay in this browser and never go back to Garmin.
               </p>
             ) : (
@@ -145,6 +145,12 @@ function savedToSupabase(last: GarminData['lastAttempt']): string {
   const parts = ['runs', ...(last.supabaseRaces ? ['races'] : []), ...(last.supabaseProfile ? ['profile'] : [])]
   const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0]
   return `, and your ${list} ${parts.length > 1 ? 'are' : 'is'} also saved to your Supabase project`
+}
+
+/** " The runs and races you see here are read from Supabase.", naming only what came from there. */
+function readFromSupabase(garmin: GarminData | null | undefined): string {
+  const parts = [...(garmin?.runsFrom === 'supabase' ? ['runs'] : []), ...(garmin?.racesFrom === 'supabase' ? ['races'] : [])]
+  return parts.length ? ` The ${parts.join(' and ')} you see here are read from Supabase.` : ''
 }
 
 /** Number input that keeps what was typed, and saves once it is a sensible value. */

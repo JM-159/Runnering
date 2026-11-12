@@ -41,8 +41,10 @@ export interface GarminData {
   profile: Partial<Profile>
   /** Where the dev server read the runs: the Supabase runs table, or data/garmin.json. */
   runsFrom?: 'supabase' | 'file'
-  /** Why runs came from the file although Supabase is set up. */
-  runsNote?: string
+  /** Where the dev server read the races: the Supabase races table, or data/garmin.json. */
+  racesFrom?: 'supabase' | 'file'
+  /** Why runs or races came from the file although Supabase is set up. */
+  supabaseNote?: string
   /** The most recent sync attempt (data/last-sync.json), added by the dev server. */
   lastAttempt?: { at: string; source: 'manual' | 'scheduled'; ok: boolean; message?: string; supabaseRuns?: number | null; supabaseRaces?: number | null; supabaseProfile?: boolean | null } | null
 }
