@@ -1,15 +1,14 @@
 // Dev-server endpoints that connect Runnering to Garmin Connect and Supabase.
 //
-//   GET  /api/garmin       the synced data: runs, races, daily heart rate and
-//                          sleep from Supabase, the profile from data/garmin.json;
-//                          404 before the first sync
+//   GET  /api/garmin       the synced data: runs, races, profile, daily heart rate
+//                          and sleep, from Supabase; 404 before the first sync
 //   POST /api/garmin/sync  runs scripts/garmin_sync.py, then answers with its result
 //
-// Runs, races and days are read from the runs, races and daily_health tables
-// of the Supabase project in .env (SUPABASE_URL and SUPABASE_SECRET_KEY). The
-// key stays here on the server and never reaches the browser. Without it, or
-// when Supabase can't be reached, they come from data/garmin.json, which every
-// sync also writes.
+// Everything is read from the runs, races, profile and daily_health tables of
+// the Supabase project in .env (SUPABASE_URL and SUPABASE_SECRET_KEY). The key
+// stays here on the server and never reaches the browser. Without it, or when
+// Supabase can't be reached, each comes from data/garmin.json, which every sync
+// also writes.
 //
 // The sync script needs the Python environment that has garminconnect
 // installed (the garmin_mcp one). Point GARMIN_PYTHON at another python.exe
@@ -28,7 +27,7 @@ const SUPABASE_PAGE = 1000 // Supabase returns at most 1000 rows per request
 
 interface SyncResult { ok: boolean; [key: string]: unknown }
 interface SupabaseConfig { url: string; key: string }
-interface GarminFile { runs?: unknown[]; races?: unknown[]; health?: unknown[]; [key: string]: unknown }
+interface GarminFile { runs?: unknown[]; races?: unknown[]; health?: unknown[]; profile?: Row; [key: string]: unknown }
 
 function send(res: ServerResponse, status: number, body: unknown) {
   res.statusCode = status
@@ -90,7 +89,8 @@ function supabaseConfig(config: ResolvedConfig): SupabaseConfig | null {
 }
 
 type Row = Record<string, unknown>
-const num = (v: unknown) => (v === null || v === undefined ? null : Number(v))
+const has = (v: unknown) => v !== null && v !== undefined
+const num = (v: unknown) => (has(v) ? Number(v) : null)
 
 /** A row of the runs table, back in the shape the app uses (src/lib/types.ts, Run). */
 function toRun(r: Row) {
@@ -152,6 +152,21 @@ function toHealth(r: Row) {
   }
 }
 
+/** The one row of the profile table, back in the shape the app uses: only the details Garmin gave. */
+function toProfile(r: Row) {
+  const p: Row = {}
+  if (r.name) p.name = r.name
+  if (r.sex) p.sex = r.sex
+  if (r.birth_date) p.dob = String(r.birth_date)
+  if (has(r.weight_kg)) p.weightKg = Number(r.weight_kg)
+  if (has(r.height_cm)) p.heightCm = Number(r.height_cm)
+  if (r.units) p.units = r.units
+  if (r.week_starts_on) p.weekStart = r.week_starts_on === 'sunday' ? 0 : 1
+  if (has(r.resting_hr)) p.restingHr = Number(r.resting_hr)
+  if (has(r.max_hr)) p.maxHr = Number(r.max_hr)
+  return p
+}
+
 /** Every row of a table in the order given, mapped to the app's shape, plus when the latest one was saved there. */
 async function fetchAll<T>(sb: SupabaseConfig, table: string, order: string, map: (row: Row) => T): Promise<{ rows: T[]; savedAt: string | null }> {
   const headers: Record<string, string> = { apikey: sb.key, Accept: 'application/json' }
@@ -195,7 +210,7 @@ async function readTable<T>(sb: SupabaseConfig | null, local: unknown[], load: (
   }
 }
 
-/** "runs", "runs or races", "runs, races or heart rate and sleep". */
+/** "runs", "runs or races", "runs, races, profile or heart rate and sleep". */
 function list(names: string[], word: string): string {
   return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} ${word} ${names[names.length - 1]}`
 }
@@ -209,12 +224,12 @@ function fallbackNote(reads: Record<string, Read>): string | undefined {
   if (failed.length === names.length) {
     lines.push(`Couldn't read from Supabase (${reads[failed[0]].error}), so everything here comes from this PC.`)
   } else if (failed.length) {
-    lines.push(`Couldn't read ${list(failed, 'or')} from Supabase (${reads[failed[0]].error}), so those come from this PC.`)
+    lines.push(`Couldn't read ${list(failed, 'or')} from Supabase (${reads[failed[0]].error}), so the copy saved on this PC is shown.`)
   }
   if (empty.length === names.length) {
     lines.push('Supabase has nothing saved yet, so everything here comes from this PC. Press Sync to save it there.')
   } else if (empty.length) {
-    lines.push(`Supabase has no ${list(empty, 'or')} yet, so those come from this PC. Press Sync to save them there.`)
+    lines.push(`Supabase has no ${list(empty, 'or')} yet, so the copy saved on this PC is shown. Press Sync to save it there.`)
   }
   return lines.length ? lines.join(' ') : undefined
 }
@@ -235,23 +250,29 @@ function handler(config: ResolvedConfig): Connect.NextHandleFunction {
     const rows = (v: unknown) => (Array.isArray(v) ? v : [])
     // Read on every request, so a key added to .env counts without a restart.
     const sb = supabaseConfig(config)
-    const [runs, races, health] = await Promise.all([
+    // The profile is one row: the file's counts as a row only when it holds any details.
+    const localProfile = data?.profile && Object.keys(data.profile).length ? [data.profile] : []
+    const [runs, races, profile, health] = await Promise.all([
       readTable(sb, rows(data?.runs), s => fetchAll(s, 'runs', 'start_local.desc,id.desc', toRun)),
       readTable(sb, rows(data?.races), s => fetchAll(s, 'races', 'race_date.asc,id.asc', toRace)),
+      readTable(sb, localProfile, s => fetchAll(s, 'profile', 'id.asc', toProfile)),
       readTable(sb, rows(data?.health), s => fetchAll(s, 'daily_health', 'day.asc', toHealth)),
     ])
-    if (!data && !runs.rows.length && !races.rows.length && !health.rows.length) return send(res, 404, { error: 'not_synced', lastAttempt })
-    const savedAt = [runs.savedAt, races.savedAt, health.savedAt].filter(Boolean).sort().pop()
-    const base = data ?? { version: 1, syncedAt: savedAt ?? new Date().toISOString(), profile: {} }
+    const reads = [runs, races, profile, health]
+    if (!data && reads.every(r => !r.rows.length)) return send(res, 404, { error: 'not_synced', lastAttempt })
+    const savedAt = reads.map(r => r.savedAt).filter(Boolean).sort().pop()
+    const base = data ?? { version: 1, syncedAt: savedAt ?? new Date().toISOString() }
     return send(res, 200, {
       ...base,
       runs: runs.rows,
       races: races.rows,
+      profile: profile.rows[0] ?? {},
       health: health.rows,
       runsFrom: runs.from,
       racesFrom: races.from,
+      profileFrom: profile.from,
       healthFrom: health.from,
-      supabaseNote: fallbackNote({ runs, races, 'heart rate and sleep': health }),
+      supabaseNote: fallbackNote({ runs, races, profile, 'heart rate and sleep': health }),
       lastAttempt,
     })
   }
