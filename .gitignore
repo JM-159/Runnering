@@ -4,3 +4,6 @@ dist
 data/
 # Claude Code's per-machine settings
 .claude/settings.local.json
+# Local secrets, such as the Supabase key
+.env
+.env.*

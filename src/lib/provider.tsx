@@ -57,12 +57,15 @@ interface SyncReply {
   newRuns?: number
   totalRuns?: number
   weatherLeft?: number
+  /** How many runs were saved to Supabase; null while Supabase isn't set up. */
+  supabaseRuns?: number | null
   warnings?: string[]
 }
 
 function describe(reply: SyncReply): string {
   const n = reply.newRuns ?? 0
   const parts = [n ? `Synced ${n} new run${n === 1 ? '' : 's'}.` : 'Synced. No new runs.']
+  if (reply.supabaseRuns) parts.push('Saved to Supabase.')
   if (reply.weatherLeft) parts.push(`Temperatures for ${reply.weatherLeft} older run${reply.weatherLeft === 1 ? '' : 's'} come with the next sync.`)
   if (reply.warnings?.length) parts.push(...reply.warnings)
   return parts.join(' ')

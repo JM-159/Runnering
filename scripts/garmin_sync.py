@@ -4,6 +4,9 @@ The Runnering dev server runs this when you press Sync. It signs in with the tok
 that garmin-mcp-auth saved (~/.garminconnect, or $GARMINTOKENS), so it never
 asks for or stores your password. It only reads from Garmin.
 
+When .env holds SUPABASE_URL and SUPABASE_SECRET_KEY, every run is also saved
+to the runs table in that Supabase project.
+
 Prints one line of JSON describing the result, for the dev server to pass on.
 Exit code 0 means the data file was written.
 """
@@ -18,6 +21,8 @@ import re
 import statistics
 import sys
 import time
+import urllib.error
+import urllib.request
 from typing import Any
 
 RUN_TYPES = {
@@ -349,6 +354,104 @@ def fetch_profile(garmin, runs: list[dict], today: dt.date) -> dict:
     return profile
 
 
+# ---- Supabase ---------------------------------------------------------------
+
+ENV_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+PUSH_BATCH = 500
+
+
+def read_env_file(path: str = ENV_FILE) -> dict[str, str]:
+    """KEY=value lines from Runnering's .env, which holds the Supabase key and is never committed."""
+    values: dict[str, str] = {}
+    try:
+        with open(path, encoding="utf-8-sig") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                values[key.strip()] = value.strip().strip("\"'")
+    except OSError:
+        pass
+    return values
+
+
+def supabase_settings() -> tuple[str, str] | None:
+    """The project URL and secret key, or None while Supabase isn't set up."""
+    env = read_env_file()
+    url = (os.environ.get("SUPABASE_URL") or env.get("SUPABASE_URL") or "").rstrip("/")
+    key = os.environ.get("SUPABASE_SECRET_KEY") or env.get("SUPABASE_SECRET_KEY") or ""
+    return (url, key) if url and key else None
+
+
+def supabase_row(run: dict, synced_at: str) -> dict:
+    """One run as a row of the runs table."""
+    return {
+        "id": run["id"],
+        "garmin_activity_id": int(run["id"][1:]),
+        "start_local": run["start"],
+        "name": run["name"],
+        "place": run["place"],
+        "surface": run["surface"],
+        "kind": run["kind"],
+        "distance_km": run["distanceKm"],
+        "moving_sec": run["movingSec"],
+        "elapsed_sec": run.get("elapsedSec"),
+        "timer_sec": run.get("timerSec"),
+        "avg_hr": run.get("avgHr"),
+        "max_hr": run.get("maxHr"),
+        "cadence_spm": run.get("cadence"),
+        "stride_m": run.get("strideM"),
+        "ground_contact_ms": run.get("gctMs"),
+        "vertical_oscillation_cm": run.get("vertOscCm"),
+        "elevation_gain_m": run.get("elevGainM"),
+        "temp_c": run.get("tempC"),
+        "calories": run.get("calories"),
+        "hr_zone_sec": run.get("zones"),
+        "vo2max": run.get("vo2max"),
+        "efforts": run.get("efforts") or {},
+        "training_effect": run.get("effect"),
+        "event_type": run.get("event"),
+        "synced_at": synced_at,
+    }
+
+
+def push_runs(runs: list[dict], synced_at: str) -> int | None:
+    """Insert or update every run in Supabase. Returns how many, or None while Supabase isn't set up."""
+    settings = supabase_settings()
+    if not settings:
+        return None
+    url, key = settings
+    headers = {
+        "apikey": key,
+        "Content-Type": "application/json",
+        "Prefer": "resolution=merge-duplicates,return=minimal",
+    }
+    if key.startswith("eyJ"):  # an older service_role key is a JWT and also goes here
+        headers["Authorization"] = f"Bearer {key}"
+    rows = [supabase_row(r, synced_at) for r in runs if re.fullmatch(r"g\d+", r["id"])]
+    for i in range(0, len(rows), PUSH_BATCH):
+        body = json.dumps(rows[i:i + PUSH_BATCH]).encode("utf-8")
+        request = urllib.request.Request(f"{url}/rest/v1/runs?on_conflict=id", data=body, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                response.read()
+        except urllib.error.HTTPError as err:
+            detail = err.read().decode("utf-8", "replace")
+            try:
+                detail = json.loads(detail).get("message") or detail
+            except (ValueError, AttributeError):
+                pass
+            if err.code in (401, 403):
+                raise SyncError("supabase", "the key in .env wasn't accepted. Copy the secret key again from Supabase (Project Settings, API Keys).") from err
+            if err.code == 404:
+                raise SyncError("supabase", "this Supabase project has no runs table.") from err
+            raise SyncError("supabase", f"Supabase answered {err.code}: {str(detail)[:160]}") from err
+        except (urllib.error.URLError, TimeoutError, OSError) as err:
+            raise SyncError("supabase", "couldn't reach Supabase. Check your internet connection.") from err
+    return len(rows)
+
+
 # ---- main -------------------------------------------------------------------
 
 def parse_args() -> argparse.Namespace:
@@ -431,6 +534,13 @@ def main(args: argparse.Namespace) -> dict:
         json.dump(payload, fh, ensure_ascii=False, indent=1)
     os.replace(tmp, args.out)
 
+    # The local file is saved either way; Supabase is a copy.
+    supabase_runs = None
+    try:
+        supabase_runs = push_runs(run_list, payload["syncedAt"])
+    except SyncError as err:
+        warnings.append(f"Runs weren't saved to Supabase: {err.message}")
+
     return {
         "ok": True,
         "newRuns": added,
@@ -438,6 +548,7 @@ def main(args: argparse.Namespace) -> dict:
         "races": len(races),
         "weatherAdded": weather_found,
         "weatherLeft": weather_left,
+        "supabaseRuns": supabase_runs,
         "warnings": warnings,
     }
 
