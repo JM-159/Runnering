@@ -137,7 +137,7 @@ export interface PlanSettings {
   injured?: boolean
 }
 
-export type WeekKind = 'build' | 'hold' | 'cutback' | 'taper' | 'race'
+export type WeekKind = 'build' | 'hold' | 'cutback' | 'taper' | 'race' | 'recovery'
 
 export interface PlanWeek {
   start: string // YYYY-MM-DD
@@ -161,6 +161,8 @@ export interface PlanSummary {
   weeks: PlanWeek[]
   /** What the plan took into account, and where the method may not fit. */
   notes: string[]
+  /** Races before the goal race that the plan tapers for and recovers from. Missing in plans built before it existed. */
+  onTheWay?: { id: string; name: string; date: string; distanceKm: number }[]
 }
 
 export interface Profile {

@@ -30,6 +30,7 @@ const WEEK_LABEL: Record<WeekKind, string> = {
   cutback: 'Lighter week',
   taper: 'Taper',
   race: 'Race week',
+  recovery: 'Recovery',
 }
 
 const INTENSITY_LABEL: Record<Intensity, string> = { easy: 'Easy', balanced: 'Balanced', push: 'Push' }
@@ -138,7 +139,10 @@ export default function TrainingPlan() {
         <h2 className="card-title"><span className="dot" style={{ ['--c' as string]: 'var(--violet)' }} />Training plan</h2>
         <button className="link" onClick={() => setSetup(true)}>Change plan</button>
       </div>
-      <p className="plan-sub">{plan.methodName}{plan.raceName ? `, building to ${plan.raceName}` : ''}</p>
+      <p className="plan-sub">
+        {plan.methodName}{plan.raceName ? `, building to ${plan.raceName}` : ''}
+        {plan.onTheWay?.length ? `, with ${andList(plan.onTheWay.map(r => r.name))} on the way` : ''}
+      </p>
 
       {finished ? (
         <div className="plan-week">
