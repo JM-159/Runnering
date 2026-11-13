@@ -111,10 +111,10 @@ export default function Profile() {
               <p className="sec">
                 Runs, races, daily heart rate, sleep and the details above come from Garmin Connect, synced {garmin ? fmtDate(new Date(garmin.syncedAt), 'medium') : ''}.
                 They are saved in the data folder inside Runnering on this PC{savedToSupabase(garmin?.lastAttempt)}.{readFromSupabase(garmin)}{' '}
-                Changes you make here stay in this browser and never go back to Garmin.
+                Changes you make in Runnering, like your training plan, are saved on this PC and shared by every browser you open it in. They never go back to Garmin.
               </p>
             ) : (
-              <p className="sec">You're seeing sample data. Sync with Garmin to load your own runs. Anything you change is stored in this browser only.</p>
+              <p className="sec">You're seeing sample data. Sync with Garmin to load your own runs. Anything you change is saved on this PC and shared by every browser you open Runnering in.</p>
             )}
             <div className="row wrap">
               <SyncButton label="Sync with Garmin" />

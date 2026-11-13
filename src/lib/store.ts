@@ -5,7 +5,7 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import type { DayHealth, GarminData, PlanSettings, PlanSummary, PlannedRun, Profile, Race, Run } from './types'
 
-/** What is kept in this browser's localStorage: the user's own edits. */
+/** The user's own edits: saved on the dev server for every browser on this PC, and in this browser's localStorage. */
 export interface Saved {
   anchor: string
   profile: Profile
