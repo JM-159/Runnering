@@ -5,7 +5,8 @@
 
 import { useMemo, useState } from 'react'
 import { CalendarRange, Footprints, Moon, RefreshCw, Trash2 } from 'lucide-react'
-import { addDays, dayKey, fmtDate, fmtDist, fmtPace, parseDay, unit } from '../lib/format'
+import { addDays, dayKey, daysBetween, fmtDate, fmtDist, fmtPace, parseDay, unit } from '../lib/format'
+import { checkSessions, easeComing, easyPaceCheck, fatigueAdvice, isEasyKind, sessionAdvice, shiftPaces, type Advice, type CheckContext } from '../lib/check'
 import { METHOD_FILES, METHODS, findMethod, type TrainingMethod } from '../lib/method'
 import {
   EVIDENCE, LIMITS, buildPlan, checkPlan, easeSession, effortWord, isHard, isNewRunner, overSingleRun, planFitness,
@@ -13,7 +14,7 @@ import {
 } from '../lib/plan'
 import { hrZones, lastDays, sum } from '../lib/stats'
 import { useStore } from '../lib/store'
-import { SESSION_LABEL, type Intensity, type PlanSettings, type PlannedRun, type Profile, type WeekKind } from '../lib/types'
+import { SESSION_LABEL, type Feel, type Intensity, type PlanSettings, type PlannedRun, type Profile, type WeekKind } from '../lib/types'
 import { Field, Modal, Seg } from './ui'
 
 /** "Mon" for 1. 7 January 2024 was a Sunday. */
@@ -157,6 +158,8 @@ export default function TrainingPlan() {
         </div>
       )}
 
+      <PlanChecks planId={plan.id} methodId={plan.methodId} onStatus={setStatus} />
+
       <Notes notes={plan.notes} />
 
       <div className="plan-actions row wrap">
@@ -176,6 +179,105 @@ function Notes({ notes }: { notes: string[] }) {
       <summary>What the plan is based on</summary>
       <ul>{notes.map(n => <li key={n}>{n}</li>)}</ul>
     </details>
+  )
+}
+
+const FEELS: { value: Feel; label: string }[] = [
+  { value: 'easier', label: 'Easier' },
+  { value: 'planned', label: 'As planned' },
+  { value: 'harder', label: 'Harder' },
+]
+
+/** The last finished session against its targets, the easy-pace check, and any signs of fatigue. */
+function PlanChecks({ planId, methodId, onStatus }: { planId: string; methodId: string; onStatus: (message: string) => void }) {
+  const { planned, runs, health, profile, today, sessionFeel, checkDismissed, update } = useStore()
+  const method = findMethod(methodId)
+  const c: CheckContext = useMemo(
+    () => ({ planId, planned, runs, health, profile, today, method, feel: sessionFeel ?? {} }),
+    [planId, planned, runs, health, profile, today, method, sessionFeel],
+  )
+  const checks = useMemo(() => checkSessions(c), [c])
+  const session = useMemo(() => sessionAdvice(checks, c), [checks, c])
+  const easy = useMemo(() => easyPaceCheck(c), [c])
+  const fatigue = useMemo(() => fatigueAdvice(c), [c])
+  const last = session ? checks[0] : null
+  const setAside = new Set(checkDismissed ?? [])
+  // Changes start tomorrow once you've run today.
+  const from = runs.some(r => r.start.startsWith(dayKey(today))) ? addDays(today, 1) : today
+
+  const remember = (a: Advice) => [...(checkDismissed ?? []), a.key].slice(-40)
+
+  function apply(a: Advice) {
+    const act = a.action
+    if (!act) return
+    if (act.kind === 'slowHard') {
+      update({ planned: shiftPaces(planned, planId, from, act.sec, p => isHard(p.kind), `Slowed by ${act.sec} s/km after two hard sessions in a row were too hard.`), checkDismissed: remember(a) })
+      onStatus(`Your coming hard sessions are ${act.sec} s/km slower.`)
+    } else if (act.kind === 'easyPace') {
+      const word = act.sec < 0 ? 'faster' : 'slower'
+      update({ planned: shiftPaces(planned, planId, from, act.sec, p => isEasyKind(p.kind), `Easy range moved ${Math.abs(act.sec)} s/km ${word} to match your pace at an easy heart rate.`), checkDismissed: remember(a) })
+      onStatus(`Your coming easy and long runs are ${Math.abs(act.sec)} s/km ${word}. Heart rate still comes first.`)
+    } else {
+      const reason = a.key.startsWith('fatigue') ? 'of signs of fatigue this past week' : 'your last hard session was cut short and felt harder than planned'
+      update({ planned: easeComing(planned, planId, from, act.days, method, planFitness(runs, today), reason), checkDismissed: remember(a) })
+      onStatus(`Hard sessions and long runs in the next ${act.days} days are now shorter easy runs.`)
+    }
+  }
+  const keep = (a: Advice) => update({ checkDismissed: remember(a) })
+  const box = (a: Advice) => (setAside.has(a.key) ? null : <AdviceBox advice={a} onApply={apply} onKeep={keep} />)
+
+  return (
+    <>
+      {fatigue && !setAside.has(fatigue.key) && <div className="plan-check">{box(fatigue)}</div>}
+      {last && session && (
+        <div className="plan-check">
+          <div className="between wrap">
+            <b>Last session</b>
+            <span className="muted">{whenDone(last.planned.date, today)}</span>
+          </div>
+          <p className="soft">
+            {SESSION_LABEL[last.planned.kind]} of {fmtDist(last.planned.distanceKm, 1)} {unit()} planned. You ran{' '}
+            <span className="num">{fmtDist(last.run.distanceKm, 1)} {unit()} at {fmtPace(last.paceSec)} /{unit()}</span>
+            {last.hr ? <>, heart rate <span className="num">{last.hr}</span> average</> : null}
+            {last.run.tempC != null ? <>, <span className="num">{Math.round(last.run.tempC)}</span> °C</> : null}.
+          </p>
+          <div className="plan-feel">
+            <span id={`feel-${last.run.id}`}>How did it feel?</span>
+            <div className="seg small" role="group" aria-labelledby={`feel-${last.run.id}`}>
+              {FEELS.map(f => (
+                <button type="button" key={f.value} aria-pressed={last.feel === f.value}
+                  onClick={() => update({ sessionFeel: { ...(sessionFeel ?? {}), [last.run.id]: f.value } })}>
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          {box(session)}
+        </div>
+      )}
+      {easy && !setAside.has(easy.advice.key) && <div className="plan-check">{box(easy.advice)}</div>}
+    </>
+  )
+}
+
+/** "Today", "Yesterday" or "Tuesday, November 17". */
+function whenDone(date: string, today: Date): string {
+  const days = daysBetween(parseDay(date), today)
+  return days === 0 ? 'Today' : days === 1 ? 'Yesterday' : fmtDate(parseDay(date), 'long')
+}
+
+function AdviceBox({ advice, onApply, onKeep }: { advice: Advice; onApply: (a: Advice) => void; onKeep: (a: Advice) => void }) {
+  return (
+    <div className={`plan-advice ${advice.level}`}>
+      <strong>{advice.title}</strong>
+      <p>{advice.text}</p>
+      {advice.action && (
+        <div className="row wrap">
+          <button className="btn small primary" onClick={() => onApply(advice)}>{advice.action.label}</button>
+          <button className="btn small" onClick={() => onKeep(advice)}>Keep the plan</button>
+        </div>
+      )}
+    </div>
   )
 }
 

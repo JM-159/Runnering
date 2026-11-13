@@ -121,6 +121,9 @@ export interface PlannedRun {
 
 export type Intensity = 'easy' | 'balanced' | 'push'
 
+/** How a finished session felt against what was planned, as the runner says. */
+export type Feel = 'easier' | 'planned' | 'harder'
+
 /** What the runner picked when setting up a training plan. */
 export interface PlanSettings {
   methodId: string

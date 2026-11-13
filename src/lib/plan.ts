@@ -208,11 +208,30 @@ const median = (xs: number[]) => {
 }
 
 /** Usual resting heart rate: the median of the 28 days before `day`, when at least 7 are known. */
-function usualRestingHr(health: DayHealth[], day: Date): number | null {
+export function usualRestingHr(health: DayHealth[], day: Date): number | null {
   const from = dayKey(addDays(day, -28))
   const to = dayKey(day)
   const xs = health.filter(d => d.date >= from && d.date < to).map(d => d.restingHr).filter(notNull)
   return xs.length >= 7 ? median(xs) : null
+}
+
+/**
+ * Poor sleep or a raised resting heart rate over the 7 days before `day`, as words for a
+ * sentence ("your sleep score has averaged 55"), or null when the week looks normal.
+ */
+export function pastWeekStrain(health: DayHealth[], day: Date, method: TrainingMethod): string | null {
+  const weekAgo = dayKey(addDays(day, -7))
+  const dayK = dayKey(day)
+  const pastWeek = health.filter(d => d.date >= weekAgo && d.date < dayK)
+  const sleeps = pastWeek.map(d => d.sleepScore).filter(notNull)
+  const rests = pastWeek.map(d => d.restingHr).filter(notNull)
+  const usual = usualRestingHr(health, addDays(day, -7))
+  const poorSleep = sleeps.length >= 4 && avg(sleeps) < method.readiness.sleepBelow
+  const highHr = rests.length >= 4 && usual != null && avg(rests) - usual >= method.readiness.restingHrAbove
+  const sleepText = `your sleep score has averaged ${Math.round(avg(sleeps))}`
+  const hrText = `your resting heart rate is ${Math.round(avg(rests) - (usual ?? 0))} bpm above usual`
+  if (poorSleep && highHr) return `${sleepText} and ${hrText}`
+  return poorSleep ? sleepText : highHr ? hrText : null
 }
 
 export interface Readiness {
@@ -444,14 +463,8 @@ export function buildPlan(settings: PlanSettings, method: TrainingMethod, ctx: P
   const R0 = Math.max(base - L0, sum(minOthers, k => k))
 
   // Poor sleep or a raised resting heart rate over the past week holds the first two weeks steady.
-  const weekAgo = dayKey(addDays(today, -7))
-  const pastWeek = ctx.health.filter(d => d.date >= weekAgo && d.date < todayKey)
-  const sleeps = pastWeek.map(d => d.sleepScore).filter(notNull)
-  const rests = pastWeek.map(d => d.restingHr).filter(notNull)
-  const usual = usualRestingHr(ctx.health, addDays(today, -7))
-  const poorSleep = sleeps.length >= 4 && avg(sleeps) < method.readiness.sleepBelow
-  const highHr = rests.length >= 4 && usual != null && avg(rests) - usual >= method.readiness.restingHrAbove
-  const tired = poorSleep || highHr
+  const strain = pastWeekStrain(ctx.health, today, method)
+  const tired = !!strain
 
   // ---- weekly targets: the long run and the rest of the week each grow at their own pace
   const keep = method.taper.keep
@@ -521,12 +534,7 @@ export function buildPlan(settings: PlanSettings, method: TrainingMethod, ctx: P
     ? `Heart-rate zones use the resting (${profile.restingHr} bpm) and max (${profile.maxHr} bpm) heart rate on your profile.`
     : 'Set your resting and max heart rate on your profile to get heart-rate zones.')
   notes.push(`Effort is on the 6–20 scale ${EVIDENCE.effort} use, where 6 is resting and 20 is all-out. Go by pace, heart rate and effort together: on a hot or tired day, slow down to keep your heart rate and effort in range.`)
-  if (tired) {
-    const why = poorSleep && highHr
-      ? `your sleep score has averaged ${Math.round(avg(sleeps))} and your resting heart rate is ${Math.round(avg(rests) - usual!)} bpm above usual`
-      : poorSleep ? `your sleep score has averaged ${Math.round(avg(sleeps))}` : `your resting heart rate is ${Math.round(avg(rests) - usual!)} bpm above usual`
-    notes.push(`Over the past week ${why}, so the first two weeks hold your distance steady instead of building.`)
-  }
+  if (strain) notes.push(`Over the past week ${strain}, so the first two weeks hold your distance steady instead of building.`)
 
   // ---- sessions
   const manual = ctx.planned.filter(p => !p.planId)

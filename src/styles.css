@@ -213,6 +213,18 @@ a.day-run:hover { background: color-mix(in srgb, var(--lime) 24%, transparent); 
 .plan-notes ul { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 0; padding-left: 18px; }
 .plan-actions { margin-top: 18px; }
 .plan-status { margin-top: 12px; color: var(--muted); font-size: 13px; }
+.plan-check { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 14px; }
+.plan-check > p { font-size: 13.5px; }
+.plan-feel { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
+.plan-feel > span { color: var(--muted); font-size: 13px; }
+.seg.small { padding: 3px; }
+.seg.small button { height: 30px; padding: 0 10px; font-size: 13px; }
+.plan-advice { display: flex; flex-direction: column; gap: 4px; }
+.plan-advice strong { font-weight: 600; }
+.plan-advice p { color: var(--soft); font-size: 13.5px; }
+.plan-advice.note, .plan-advice.adjust { padding: 12px 14px; border-radius: var(--r-sm); border: 1px solid var(--line-2); background: rgba(8, 7, 22, 0.35); }
+.plan-advice.adjust { border-color: color-mix(in srgb, var(--amber) 40%, transparent); background: rgba(255, 157, 60, 0.07); }
+.plan-advice .row { margin-top: 8px; }
 .seg.days button { min-width: 0; padding: 0; font-size: 13.5px; }
 .plan-preview { display: flex; flex-direction: column; gap: 14px; padding-top: 18px; border-top: 1px solid var(--line); font-size: 14px; }
 .plan-preview .plan-notes { margin-top: 0; }
