@@ -3,9 +3,10 @@ import { ChevronLeft, ChevronRight, Clock, Flag, MapPin, Plus, Route, X } from '
 import { addDays, dayKey, daysBetween, fmtClock, fmtDate, fmtDist, fmtDuration, fmtPace, fmtSpan, parseDay, startOfWeek, unit } from '../lib/format'
 import { fitness, lastDays, paceOf, records, runDate, sum, totalPace } from '../lib/stats'
 import { uid, useStore } from '../lib/store'
-import { KIND_LABEL, distanceName, type Race, type RunKind } from '../lib/types'
+import { KIND_LABEL, distanceName, type PlannedRun, type Race, type RunKind } from '../lib/types'
 import { AddRunModal, Field, KIND_COLOR, KINDS, Modal, SyncButton, SyncStatus } from '../components/ui'
 import HealthCharts from '../components/HealthCharts'
+import TrainingPlan, { ReadinessNotice } from '../components/TrainingPlan'
 
 export default function Dashboard() {
   const { today, runs, races, planned, profile, update, source, sync } = useStore()
@@ -73,6 +74,8 @@ export default function Dashboard() {
         </div>
       )}
 
+      <ReadinessNotice />
+
       <div className="dash">
         <div className="stack">
           <NextRace next={next} last={last} today={today} />
@@ -103,8 +106,9 @@ export default function Dashboard() {
                         </a>
                       ))}
                       {plans.map(p => (
-                        <div key={p.id} className="day-plan" title={p.note || undefined}>
+                        <div key={p.id} className="day-plan" title={planTip(p) || undefined}>
                           <b className="num">{fmtDist(p.distanceKm, 1)} {unit()}</b>{KIND_LABEL[p.kind]}
+                          {p.paceLo && p.paceHi && <small className="num">{fmtPace(p.paceLo)}–{fmtPace(p.paceHi)}</small>}
                           <button aria-label={`Remove planned ${KIND_LABEL[p.kind].toLowerCase()}`} onClick={() => update({ planned: planned.filter(x => x.id !== p.id) })}><X size={14} /></button>
                         </div>
                       ))}
@@ -156,6 +160,8 @@ export default function Dashboard() {
         </div>
 
         <div className="stack">
+          <TrainingPlan />
+
           <section className="card">
             <div className="between">
               <h2 className="card-title"><span className="dot" style={{ ['--c' as string]: 'var(--amber)' }} />Fitness snapshot</h2>
@@ -208,6 +214,16 @@ export default function Dashboard() {
       {planDay && <PlanModal day={planDay} onClose={() => setPlanDay(null)} />}
     </>
   )
+}
+
+/** Hover text for a planned run: how to run it, its targets, and why it is there. */
+function planTip(p: PlannedRun): string {
+  return [
+    p.note,
+    p.paceLo && p.paceHi ? `Pace ${fmtPace(p.paceLo)}–${fmtPace(p.paceHi)} /${unit()}` : '',
+    p.zone ? `Heart-rate zone ${p.zone}` : '',
+    p.why,
+  ].filter(Boolean).join('\n')
 }
 
 function Tile(p: { color: string; label: string; note: string; value: string; unit?: string }) {

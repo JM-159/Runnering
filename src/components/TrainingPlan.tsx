@@ -1,0 +1,334 @@
+// The dashboard's training plan: a card with this week's progress and the
+// next session, a dialog to set the plan up, and a notice that offers to ease
+// today's hard session after poor sleep or a raised resting heart rate.
+
+import { useMemo, useState } from 'react'
+import { CalendarRange, Moon, RefreshCw, Trash2 } from 'lucide-react'
+import { addDays, dayKey, fmtDate, fmtDist, fmtPace, parseDay, unit } from '../lib/format'
+import { METHOD_FILES, METHODS, findMethod, type TrainingMethod } from '../lib/method'
+import { buildPlan, checkPlan, easeSession, isHard, planFitness, readinessToday, sessionPhrase, weeklyGrowth, withPlan, type BuiltPlan, type PlanContext } from '../lib/plan'
+import { hrZones, lastDays, sum } from '../lib/stats'
+import { useStore } from '../lib/store'
+import { KIND_LABEL, type Intensity, type PlanSettings, type PlannedRun, type Profile, type WeekKind } from '../lib/types'
+import { Field, Modal, Seg } from './ui'
+
+/** "Mon" for 1. 7 January 2024 was a Sunday. */
+const weekday = (d: number) => fmtDate(new Date(2024, 0, 7 + d), 'weekday')
+const weekOrder = (weekStart: 0 | 1) => (weekStart === 1 ? [1, 2, 3, 4, 5, 6, 0] : [0, 1, 2, 3, 4, 5, 6])
+
+const WEEK_LABEL: Record<WeekKind, string> = {
+  build: 'Building',
+  hold: 'Holding steady',
+  cutback: 'Lighter week',
+  taper: 'Taper',
+  race: 'Race week',
+}
+
+const INTENSITY_LABEL: Record<Intensity, string> = { easy: 'Easy', balanced: 'Balanced', push: 'Push' }
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+const andList = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}` : xs[0] ?? '')
+
+function usePlanContext(): PlanContext {
+  const { today, runs, health, profile, races, planned } = useStore()
+  return useMemo(() => ({ today, runs, health, profile, races, planned }), [today, runs, health, profile, races, planned])
+}
+
+/** "Today", "Tomorrow" or "Thursday, November 14". */
+function whenText(date: string, today: Date): string {
+  if (date === dayKey(today)) return 'Today'
+  if (date === dayKey(addDays(today, 1))) return 'Tomorrow'
+  return fmtDate(parseDay(date), 'long')
+}
+
+/** "4:15–4:30 /km, zone 4 (158–170 bpm)", or whichever parts the session has. */
+function targetsText(p: PlannedRun, profile: Profile): string {
+  const parts: string[] = []
+  if (p.paceLo && p.paceHi) parts.push(`${fmtPace(p.paceLo)}–${fmtPace(p.paceHi)} /${unit()}`)
+  if (p.zone) {
+    const z = profile.maxHr > profile.restingHr ? hrZones(profile)[p.zone - 1] : null
+    parts.push(z ? `zone ${p.zone} (${z.lo}–${z.hi} bpm)` : `zone ${p.zone}`)
+  }
+  return parts.join(', ')
+}
+
+/** Training days the runner already keeps, from the last 8 weeks, with sensible fallbacks. */
+function defaultSettings(ctx: PlanContext): PlanSettings {
+  const recent = lastDays(ctx.runs, ctx.today, 56)
+  const onDay = (d: number) => recent.filter(r => parseDay(r.start).getDay() === d)
+  let days = [0, 1, 2, 3, 4, 5, 6].filter(d => onDay(d).length >= 3)
+  if (days.length < 2) days = [2, 4, 6, 0]
+  const avgKm = (d: number) => { const rs = onDay(d); return rs.length ? sum(rs, r => r.distanceKm) / rs.length : 0 }
+  const longRunDay = days.reduce((a, b) => (avgKm(b) > avgKm(a) ? b : a), days[days.length - 1])
+  const next = upcomingRaces(ctx)[0]
+  return { methodId: 'default', days, longRunDay, intensity: 'balanced', raceId: next?.id ?? null, weeks: 8 }
+}
+
+const upcomingRaces = (ctx: PlanContext) =>
+  ctx.races.filter(r => r.status === 'upcoming' && r.date > dayKey(ctx.today)).sort((a, b) => (a.date < b.date ? -1 : 1))
+
+export default function TrainingPlan() {
+  const { plan, planSettings, planned, today, runs, profile, update } = useStore()
+  const ctx = usePlanContext()
+  const [setup, setSetup] = useState(false)
+  const [status, setStatus] = useState<string | null>(null)
+  const todayKey = dayKey(today)
+
+  function rebuild() {
+    if (!planSettings) { setSetup(true); return }
+    const method = findMethod(planSettings.methodId)
+    const built = buildPlan(planSettings, method, ctx)
+    const problems = checkPlan(built, planSettings, method, ctx)
+    if (problems.length) { setStatus(`The plan wasn't rebuilt because it would break a safety limit: ${problems[0]}`); return }
+    update({ planned: withPlan(planned, built, today), plan: built.summary })
+    setStatus(`Rebuilt from your latest runs, sleep and heart rate, with ${plural(built.runs.length, 'session')} from today on.`)
+  }
+
+  function remove() {
+    if (!window.confirm('Remove the training plan? Its sessions from today on leave the calendar. Runs you planned yourself stay.')) return
+    update({ planned: withPlan(planned, null, today), plan: undefined })
+    setStatus(null)
+  }
+
+  const dialog = setup && <PlanSetup onClose={() => setSetup(false)} onSaved={setStatus} />
+
+  if (!plan) {
+    return (
+      <section className="card plan">
+        <h2 className="card-title"><span className="dot" style={{ ['--c' as string]: 'var(--violet)' }} />Training plan</h2>
+        <p className="plan-sub">A week-by-week plan around the days you can run, built from your pace, heart rate, sleep and VO₂ max.</p>
+        <div className="plan-actions row wrap">
+          <button className="btn" onClick={() => setSetup(true)}><CalendarRange size={17} />Set up a plan</button>
+        </div>
+        {status && <p className="plan-status" role="status">{status}</p>}
+        {dialog}
+      </section>
+    )
+  }
+
+  const weekIdx = plan.weeks.findIndex(w => w.start <= todayKey && todayKey <= dayKey(addDays(parseDay(w.start), 6)))
+  const week = weekIdx >= 0 ? plan.weeks[weekIdx] : null
+  const weekEnd = week ? dayKey(addDays(parseDay(week.start), 6)) : ''
+  const doneKm = week ? sum(runs.filter(r => r.start.slice(0, 10) >= week.start && r.start.slice(0, 10) <= weekEnd), r => r.distanceKm) : 0
+  const pct = week && week.targetKm > 0 ? Math.min(100, (doneKm / week.targetKm) * 100) : 0
+  const ranToday = runs.some(r => r.start.startsWith(todayKey))
+  const next = planned
+    .filter(p => p.planId === plan.id && (p.date > todayKey || (p.date === todayKey && !ranToday)))
+    .sort((a, b) => (a.date < b.date ? -1 : 1))[0]
+  const finished = todayKey > plan.end
+
+  return (
+    <section className="card plan">
+      <div className="between">
+        <h2 className="card-title"><span className="dot" style={{ ['--c' as string]: 'var(--violet)' }} />Training plan</h2>
+        <button className="link" onClick={() => setSetup(true)}>Change plan</button>
+      </div>
+      <p className="plan-sub">{plan.methodName}{plan.raceName ? `, building to ${plan.raceName}` : ''}</p>
+
+      {finished ? (
+        <div className="plan-week">
+          <b>This plan ended on {fmtDate(parseDay(plan.end), 'long')}.</b>
+          <p className="soft">Set up a new one to keep going.</p>
+        </div>
+      ) : week && (
+        <div className="plan-week">
+          <div className="between"><b>Week {weekIdx + 1} of {plan.weeks.length}</b><span className="muted">{WEEK_LABEL[week.kind]}</span></div>
+          <div className="big num">{fmtDist(doneKm, 1)}<small>of {fmtDist(week.targetKm, 1)} {unit()} done this week</small></div>
+          <div className="plan-bar" role="img" aria-label={`${Math.round(pct)}% of this week's distance done`}><i style={{ width: `${pct}%` }} /></div>
+        </div>
+      )}
+
+      {next && (
+        <div className="plan-next">
+          <b>Next: {whenText(next.date, today)}, {KIND_LABEL[next.kind].toLowerCase()} of {fmtDist(next.distanceKm, 1)} {unit()}</b>
+          {targetsText(next, profile) && <span className="soft num">{targetsText(next, profile)}</span>}
+          {next.note && <span className="muted">{next.note}</span>}
+        </div>
+      )}
+
+      <Notes notes={plan.notes} />
+
+      <div className="plan-actions row wrap">
+        <button className="btn small" onClick={rebuild}><RefreshCw size={15} />Rebuild from today</button>
+        <button className="btn small danger" onClick={remove}><Trash2 size={15} />Remove plan</button>
+      </div>
+      {status && <p className="plan-status" role="status">{status}</p>}
+      {dialog}
+    </section>
+  )
+}
+
+function Notes({ notes }: { notes: string[] }) {
+  if (!notes.length) return null
+  return (
+    <details className="plan-notes">
+      <summary>What the plan is based on</summary>
+      <ul>{notes.map(n => <li key={n}>{n}</li>)}</ul>
+    </details>
+  )
+}
+
+function PlanSetup({ onClose, onSaved }: { onClose: () => void; onSaved: (message: string) => void }) {
+  const { today, profile, planned, plan, planSettings, update } = useStore()
+  const ctx = usePlanContext()
+  const races = upcomingRaces(ctx)
+  const order = weekOrder(profile.weekStart)
+
+  const [s, setS] = useState<PlanSettings>(() => {
+    const start = planSettings ?? defaultSettings(ctx)
+    return {
+      ...start,
+      methodId: findMethod(start.methodId).id,
+      raceId: races.some(r => r.id === start.raceId) ? start.raceId : null,
+    }
+  })
+  const [error, setError] = useState('')
+  const set = (patch: Partial<PlanSettings>) => { setError(''); setS(v => ({ ...v, ...patch })) }
+
+  const method = findMethod(s.methodId)
+  const built = useMemo(() => (s.days.length ? buildPlan(s, method, ctx) : null), [s, method, ctx])
+  const problems = useMemo(() => (built ? checkPlan(built, s, method, ctx) : []), [built, s, method, ctx])
+  const broken = METHOD_FILES.filter(f => f.error)
+  const chosenDays = order.filter(d => s.days.includes(d))
+
+  function toggleDay(d: number) {
+    const days = s.days.includes(d) ? s.days.filter(x => x !== d) : [...s.days, d]
+    const inOrder = order.filter(x => days.includes(x))
+    set({ days, longRunDay: days.includes(s.longRunDay) ? s.longRunDay : inOrder[inOrder.length - 1] ?? s.longRunDay })
+  }
+
+  function save() {
+    if (!built) { setError('Pick at least one training day.'); return }
+    if (problems.length) { setError(`This plan would break a safety limit, so it wasn't added: ${problems[0]}`); return }
+    update({ planned: withPlan(planned, built, today), planSettings: s, plan: built.summary })
+    onSaved(`Added ${plural(built.runs.length, 'session')} to your calendar.`)
+    onClose()
+  }
+
+  return (
+    <Modal title={plan ? 'Change your training plan' : 'Set up a training plan'} submitLabel={plan ? 'Replace the plan' : 'Add to calendar'} onClose={onClose} onSubmit={save}>
+      <Field label="Method" hint={methodHint(method)}>
+        <select className="select" value={method.id} onChange={e => set({ methodId: e.target.value })} data-autofocus>
+          {METHODS.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+        </select>
+      </Field>
+      {broken.length > 0 && (
+        <p className="error">{broken.map(f => `${f.file} can't be used: ${f.error}`).join(' ')}</p>
+      )}
+
+      <div className="field">
+        <span id="plan-days-label">Training days</span>
+        <div className="seg days" role="group" aria-labelledby="plan-days-label">
+          {order.map(d => (
+            <button type="button" key={d} aria-pressed={s.days.includes(d)} onClick={() => toggleDay(d)}>{weekday(d)}</button>
+          ))}
+        </div>
+        <small>{s.days.length ? `${plural(s.days.length, 'day')} a week.` : 'Pick at least one day.'}</small>
+      </div>
+
+      {chosenDays.length > 1 && (
+        <Seg label="Long run day" value={s.longRunDay} options={chosenDays.map(d => ({ value: d, label: weekday(d) }))} onChange={longRunDay => set({ longRunDay })} />
+      )}
+
+      <Seg<Intensity>
+        label="Intensity"
+        value={s.intensity}
+        options={(['easy', 'balanced', 'push'] as Intensity[]).map(v => ({ value: v, label: INTENSITY_LABEL[v] }))}
+        onChange={intensity => set({ intensity })}
+        hint={intensityHint(method, s.intensity)}
+      />
+
+      <div className="form-2">
+        <Field label="Build up to">
+          <select className="select" value={s.raceId ?? ''} onChange={e => set({ raceId: e.target.value || null })}>
+            <option value="">No race</option>
+            {races.map(r => <option key={r.id} value={r.id}>{r.name}, {fmtDate(parseDay(r.date))}</option>)}
+          </select>
+        </Field>
+        {!s.raceId && (
+          <Seg label="Weeks" value={s.weeks} options={[4, 8, 12, 16].map(n => ({ value: n, label: String(n) }))} onChange={weeks => set({ weeks })} />
+        )}
+      </div>
+
+      {built && <Preview built={built} />}
+      {error && <p className="error" role="alert">{error}</p>}
+    </Modal>
+  )
+}
+
+function methodHint(method: TrainingMethod): string {
+  if (!method.source) return method.summary
+  const { title, authors, year } = method.source
+  return `${method.summary} From "${title}" by ${authors} (${year}).`
+}
+
+function intensityHint(method: TrainingMethod, intensity: Intensity): string {
+  const hard = method.hard.length ? method.hardPerWeek[intensity] : 0
+  const growth = Math.round(weeklyGrowth(method, intensity) * 100)
+  return `${hard ? plural(hard, 'hard session') : 'No hard sessions'} a week, and weekly distance grows about ${growth}% a week.`
+}
+
+/** What the plan would look like: its size, the next week of sessions, and what it took into account. */
+function Preview({ built }: { built: BuiltPlan }) {
+  const { today, profile } = useStore()
+  const { summary, runs } = built
+  const peak = Math.max(...summary.weeks.map(w => w.targetKm))
+  const weekOut = dayKey(addDays(today, 6))
+  const soon = runs.filter(p => p.date <= weekOut)
+  const shown = soon.length ? soon : runs.slice(0, 4)
+  return (
+    <div className="plan-preview" aria-live="polite">
+      <p>
+        <b>{plural(summary.weeks.length, 'week')}, {plural(runs.length, 'session')}.</b>{' '}
+        Weekly distance goes from {fmtDist(summary.weeks[0]?.targetKm ?? 0, 1)} to at most {fmtDist(peak, 1)} {unit()}
+        {summary.raceName ? `, ending with ${summary.raceName}.` : '.'}
+      </p>
+      {shown.length > 0 ? (
+        <ul className="plan-sessions">
+          {shown.map(p => (
+            <li key={p.id}>
+              <span>{fmtDate(parseDay(p.date), 'weekday')} {parseDay(p.date).getDate()}</span>
+              <b>{KIND_LABEL[p.kind]}, {fmtDist(p.distanceKm, 1)} {unit()}</b>
+              {targetsText(p, profile) && <small className="num">{targetsText(p, profile)}</small>}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="muted">No sessions fit yet. Pick more training days or a longer plan.</p>
+      )}
+      <Notes notes={summary.notes} />
+    </div>
+  )
+}
+
+/** Offers to ease today's hard or long session after poor sleep or a raised resting heart rate. */
+export function ReadinessNotice() {
+  const { plan, planned, health, today, runs, update, readinessDismissed } = useStore()
+  const key = dayKey(today)
+  if (!plan || readinessDismissed === key || runs.some(r => r.start.startsWith(key))) return null
+  const session = planned.find(p => p.planId === plan.id && p.date === key && (isHard(p.kind) || p.kind === 'long'))
+  if (!session) return null
+  const method = findMethod(plan.methodId)
+  const ready = readinessToday(health, today, method)
+  if (!ready) return null
+  const reason = andList(ready.reasons)
+  const eased = easeSession(session, method, planFitness(runs, today), reason)
+
+  return (
+    <div className="banner warn">
+      <Moon size={22} aria-hidden="true" />
+      <div className="grow">
+        <strong>Take today easier?</strong>
+        <p>
+          {capital(reason)}. Your plan has {sessionPhrase(session.kind)} today. An easy {fmtDist(eased.distanceKm, 1)} {unit()} run
+          instead gives your body time to recover.
+        </p>
+      </div>
+      <div className="row wrap">
+        <button className="btn" onClick={() => update({ readinessDismissed: key })}>Keep the plan</button>
+        <button className="btn primary" onClick={() => update({ planned: planned.map(p => (p.id === session.id ? eased : p)) })}>Make it easy</button>
+      </div>
+    </div>
+  )
+}

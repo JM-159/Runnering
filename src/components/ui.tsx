@@ -98,7 +98,7 @@ export function Field(props: { label: string; hint?: string; unit?: string; chil
   )
 }
 
-export function Seg<T extends string | number>(props: { label: string; value: T; options: { value: T; label: string }[]; onChange: (v: T) => void }) {
+export function Seg<T extends string | number>(props: { label: string; value: T; options: { value: T; label: string }[]; onChange: (v: T) => void; hint?: string }) {
   return (
     <div className="field">
       <span>{props.label}</span>
@@ -109,6 +109,7 @@ export function Seg<T extends string | number>(props: { label: string; value: T;
           </button>
         ))}
       </div>
+      {props.hint && <small>{props.hint}</small>}
     </div>
   )
 }

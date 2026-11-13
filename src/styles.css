@@ -195,6 +195,34 @@ a.day-run:hover { background: color-mix(in srgb, var(--lime) 24%, transparent); 
 .legend { display: flex; flex-wrap: wrap; gap: 8px 22px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 13px; color: var(--soft); }
 .legend span { display: inline-flex; align-items: center; gap: 8px; }
 .legend i { width: 14px; height: 10px; border-radius: 3px; border: 1px solid var(--line-2); }
+.day { container-type: inline-size; }
+.day-plan small { display: block; margin-top: 2px; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+/* The pace range only shows when it fits on one line; the hover text always has it. */
+@container (max-width: 88px) { .day-plan small { display: none; } }
+
+/* ---- training plan ---- */
+.plan-sub { margin-top: 8px; color: var(--soft); font-size: 14px; max-width: 52ch; }
+.plan-week { margin-top: 18px; padding: 16px 18px; border-radius: var(--r-md); background: var(--panel-2); border: 1px solid var(--line); font-size: 14px; }
+.plan-week .big { margin-top: 8px; font-size: 30px; }
+.plan-bar { height: 6px; margin-top: 12px; border-radius: 3px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+.plan-bar i { display: block; height: 100%; border-radius: 3px; background: var(--violet); }
+.plan-next { display: flex; flex-direction: column; gap: 3px; margin-top: 16px; font-size: 14px; }
+.plan-next b { font-weight: 600; }
+.plan-notes { margin-top: 16px; font-size: 13.5px; color: var(--soft); }
+.plan-notes summary { width: fit-content; cursor: pointer; color: var(--text); font-weight: 500; }
+.plan-notes ul { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 0; padding-left: 18px; }
+.plan-actions { margin-top: 18px; }
+.plan-status { margin-top: 12px; color: var(--muted); font-size: 13px; }
+.seg.days button { min-width: 0; padding: 0; font-size: 13.5px; }
+.plan-preview { display: flex; flex-direction: column; gap: 14px; padding-top: 18px; border-top: 1px solid var(--line); font-size: 14px; }
+.plan-preview .plan-notes { margin-top: 0; }
+.plan-sessions { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.plan-sessions li { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 1px 12px; }
+.plan-sessions span { grid-row: span 2; color: var(--muted); }
+.plan-sessions b { font-weight: 500; }
+.plan-sessions small { color: var(--muted); font-size: 12.5px; }
+.banner.warn { border-style: solid; border-color: color-mix(in srgb, var(--amber) 40%, transparent); background: rgba(255, 157, 60, 0.07); }
+.banner.warn > svg { flex: none; color: var(--amber); }
 
 .minis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
 .mini { padding: 18px 20px 20px; border-radius: var(--r-lg); background: var(--panel); border: 1px solid var(--line); }

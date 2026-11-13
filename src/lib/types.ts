@@ -100,6 +100,57 @@ export interface PlannedRun {
   kind: RunKind
   distanceKm: number
   note: string
+  /** Set on runs a training plan made. Rebuilding the plan replaces them from today on. */
+  planId?: string
+  /** Target pace range in seconds per km, fastest first. */
+  paceLo?: number
+  paceHi?: number
+  /** Heart-rate zone to stay in, 1 to 5. */
+  zone?: number
+  /** For a hard session, the km at the target pace; the rest is easy running around it. */
+  workKm?: number
+  /** Why the plan put this session here, with the method's source. */
+  why?: string
+}
+
+export type Intensity = 'easy' | 'balanced' | 'push'
+
+/** What the runner picked when setting up a training plan. */
+export interface PlanSettings {
+  methodId: string
+  /** Weekdays to run on, 0 = Sunday to 6 = Saturday. */
+  days: number[]
+  longRunDay: number
+  intensity: Intensity
+  /** The race to build up to, or null for a set number of weeks. */
+  raceId: string | null
+  weeks: number
+}
+
+export type WeekKind = 'build' | 'hold' | 'cutback' | 'taper' | 'race'
+
+export interface PlanWeek {
+  start: string // YYYY-MM-DD
+  kind: WeekKind
+  /** Distance the plan aims for that week, in km. */
+  targetKm: number
+}
+
+/** The plan currently on the calendar, as it was built. */
+export interface PlanSummary {
+  id: string
+  builtAt: string
+  methodId: string
+  methodName: string
+  raceId: string | null
+  raceName: string | null
+  /** Last day of the plan: the race day, or the end of the last week. */
+  end: string
+  /** Average weekly distance over the 4 weeks before the plan, in km. */
+  baseKm: number
+  weeks: PlanWeek[]
+  /** What the plan took into account, and where the method may not fit. */
+  notes: string[]
 }
 
 export interface Profile {
