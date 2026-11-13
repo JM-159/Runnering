@@ -121,9 +121,6 @@ export interface PlannedRun {
 
 export type Intensity = 'easy' | 'balanced' | 'push'
 
-/** How a finished session felt against what was planned, as the runner says. */
-export type Feel = 'easier' | 'planned' | 'harder'
-
 /** What the runner picked when setting up a training plan. */
 export interface PlanSettings {
   methodId: string
@@ -136,6 +133,8 @@ export interface PlanSettings {
   weeks: number
   /** Two strength sessions a week. Missing in settings saved before it existed. */
   strength?: boolean
+  /** A running injury in the 12 months before the plan was set up. Missing in settings saved before it existed. */
+  injured?: boolean
 }
 
 export type WeekKind = 'build' | 'hold' | 'cutback' | 'taper' | 'race'

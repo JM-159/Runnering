@@ -25,6 +25,12 @@ export function equivalentTime(v: number, distanceKm: number): number {
   return (lo + hi) / 2
 }
 
+/** The fraction of VDOT a race over distanceKm is run at, for a runner with this VDOT. */
+export const raceIntensity = (v: number, distanceKm: number) => fractionHeld(equivalentTime(v, distanceKm) / 60)
+
+/** The fraction of VDOT a pace (sec/km) needs, e.g. 0.85 for a goal pace. */
+export const intensityAtPace = (v: number, secPerKm: number) => vo2AtSpeed(60000 / secPerKm) / v
+
 /** Pace (sec/km) at a given fraction of VDOT, e.g. 0.65 for easy running. */
 export function paceAtIntensity(v: number, fraction: number): number {
   const target = v * fraction

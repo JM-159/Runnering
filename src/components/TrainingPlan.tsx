@@ -5,8 +5,11 @@
 
 import { useMemo, useState } from 'react'
 import { CalendarRange, Footprints, Moon, RefreshCw, Trash2 } from 'lucide-react'
-import { addDays, dayKey, daysBetween, fmtDate, fmtDist, fmtPace, parseDay, unit } from '../lib/format'
-import { checkSessions, easeComing, easyPaceCheck, fatigueAdvice, isEasyKind, sessionAdvice, shiftPaces, type Advice, type CheckContext } from '../lib/check'
+import { addDays, dayKey, daysBetween, fmtDate, fmtDist, fmtPace, parseDay, startOfWeek, unit } from '../lib/format'
+import {
+  RATING_WORDS, checkSessions, easeComing, easyPaceCheck, fatigueAdvice, isEasyKind, sessionAdvice, shiftPaces, weekLoad,
+  type Advice, type CheckContext,
+} from '../lib/check'
 import { METHOD_FILES, METHODS, findMethod, type TrainingMethod } from '../lib/method'
 import {
   EVIDENCE, LIMITS, buildPlan, checkPlan, easeSession, effortWord, isHard, isNewRunner, overSingleRun, planFitness,
@@ -14,7 +17,7 @@ import {
 } from '../lib/plan'
 import { hrZones, lastDays, sum } from '../lib/stats'
 import { useStore } from '../lib/store'
-import { SESSION_LABEL, type Feel, type Intensity, type PlanSettings, type PlannedRun, type Profile, type WeekKind } from '../lib/types'
+import { SESSION_LABEL, type Intensity, type PlanSettings, type PlannedRun, type Profile, type WeekKind } from '../lib/types'
 import { Field, Modal, Seg } from './ui'
 
 /** "Mon" for 1. 7 January 2024 was a Sunday. */
@@ -73,7 +76,7 @@ function defaultSettings(ctx: PlanContext): PlanSettings {
   const avgKm = (d: number) => { const rs = onDay(d); return rs.length ? sum(rs, r => r.distanceKm) / rs.length : 0 }
   const longRunDay = days.reduce((a, b) => (avgKm(b) > avgKm(a) ? b : a), days[days.length - 1])
   const next = upcomingRaces(ctx)[0]
-  return { methodId: 'default', days, longRunDay, intensity: 'balanced', raceId: next?.id ?? null, weeks: 8, strength: false }
+  return { methodId: 'default', days, longRunDay, intensity: 'balanced', raceId: next?.id ?? null, weeks: 8, strength: false, injured: false }
 }
 
 const upcomingRaces = (ctx: PlanContext) =>
@@ -182,19 +185,14 @@ function Notes({ notes }: { notes: string[] }) {
   )
 }
 
-const FEELS: { value: Feel; label: string }[] = [
-  { value: 'easier', label: 'Easier' },
-  { value: 'planned', label: 'As planned' },
-  { value: 'harder', label: 'Harder' },
-]
-
 /** The last finished session against its targets, the easy-pace check, and any signs of fatigue. */
 function PlanChecks({ planId, methodId, onStatus }: { planId: string; methodId: string; onStatus: (message: string) => void }) {
-  const { planned, runs, health, profile, today, sessionFeel, checkDismissed, update } = useStore()
+  const { planned, runs, health, profile, today, sessionRating, checkDismissed, update } = useStore()
   const method = findMethod(methodId)
+  const rating = useMemo(() => sessionRating ?? {}, [sessionRating])
   const c: CheckContext = useMemo(
-    () => ({ planId, planned, runs, health, profile, today, method, feel: sessionFeel ?? {} }),
-    [planId, planned, runs, health, profile, today, method, sessionFeel],
+    () => ({ planId, planned, runs, health, profile, today, method, rating }),
+    [planId, planned, runs, health, profile, today, method, rating],
   )
   const checks = useMemo(() => checkSessions(c), [c])
   const session = useMemo(() => sessionAdvice(checks, c), [checks, c])
@@ -202,6 +200,9 @@ function PlanChecks({ planId, methodId, onStatus }: { planId: string; methodId: 
   const fatigue = useMemo(() => fatigueAdvice(c), [c])
   const last = session ? checks[0] : null
   const setAside = new Set(checkDismissed ?? [])
+  const weekStart = startOfWeek(today, profile.weekStart)
+  const thisWeek = weekLoad(runs, rating, weekStart)
+  const lastWeek = weekLoad(runs, rating, addDays(weekStart, -7))
   // Changes start tomorrow once you've run today.
   const from = runs.some(r => r.start.startsWith(dayKey(today))) ? addDays(today, 1) : today
 
@@ -218,7 +219,7 @@ function PlanChecks({ planId, methodId, onStatus }: { planId: string; methodId: 
       update({ planned: shiftPaces(planned, planId, from, act.sec, p => isEasyKind(p.kind), `Easy range moved ${Math.abs(act.sec)} s/km ${word} to match your pace at an easy heart rate.`), checkDismissed: remember(a) })
       onStatus(`Your coming easy and long runs are ${Math.abs(act.sec)} s/km ${word}. Heart rate still comes first.`)
     } else {
-      const reason = a.key.startsWith('fatigue') ? 'of signs of fatigue this past week' : 'your last hard session was cut short and felt harder than planned'
+      const reason = a.key.startsWith('fatigue') ? 'of signs of fatigue this past week' : 'your last hard session was cut short and rated harder than planned'
       update({ planned: easeComing(planned, planId, from, act.days, method, planFitness(runs, today), reason), checkDismissed: remember(a) })
       onStatus(`Hard sessions and long runs in the next ${act.days} days are now shorter easy runs.`)
     }
@@ -241,19 +242,31 @@ function PlanChecks({ planId, methodId, onStatus }: { planId: string; methodId: 
             {last.hr ? <>, heart rate <span className="num">{last.hr}</span> average</> : null}
             {last.run.tempC != null ? <>, <span className="num">{Math.round(last.run.tempC)}</span> °C</> : null}.
           </p>
-          <div className="plan-feel">
-            <span id={`feel-${last.run.id}`}>How did it feel?</span>
-            <div className="seg small" role="group" aria-labelledby={`feel-${last.run.id}`}>
-              {FEELS.map(f => (
-                <button type="button" key={f.value} aria-pressed={last.feel === f.value}
-                  onClick={() => update({ sessionFeel: { ...(sessionFeel ?? {}), [last.run.id]: f.value } })}>
-                  {f.label}
+          <div className="plan-rate">
+            <span id={`rate-${last.run.id}`}>How hard was the whole session, from 0 (rest) to 10 (maximal)?</span>
+            <div className="seg small rating" role="group" aria-labelledby={`rate-${last.run.id}`}>
+              {RATING_WORDS.map((word, n) => (
+                <button type="button" key={n} aria-pressed={last.rating === n} aria-label={`${n}, ${word}`} title={word}
+                  onClick={() => update({ sessionRating: { ...rating, [last.run.id]: n } })}>
+                  {n}
                 </button>
               ))}
             </div>
+            <small className="muted">
+              {last.rating != null && <>{capital(RATING_WORDS[last.rating])}. </>}
+              {last.expected && <>Planned: {last.expected[0]}–{last.expected[1]}. </>}
+              {last.load != null && <>Load: <span className="num">{last.rating} × {Math.round(last.run.movingSec / 60)} min = {last.load}</span>.</>}
+            </small>
           </div>
           {box(session)}
         </div>
+      )}
+      {(thisWeek.rated > 0 || lastWeek.rated > 0) && (
+        <p className="plan-load muted">
+          Training load: <span className="num">{thisWeek.load}</span> this week ({thisWeek.rated} of {plural(thisWeek.runs, 'run')} rated)
+          {lastWeek.rated > 0 && <>, <span className="num">{lastWeek.load}</span> last week ({lastWeek.rated} of {plural(lastWeek.runs, 'run')} rated)</>}.
+          Each rated run adds its rating times its minutes ({EVIDENCE.load}).
+        </p>
       )}
       {easy && !setAside.has(easy.advice.key) && <div className="plan-check">{box(easy.advice)}</div>}
     </>
@@ -349,7 +362,17 @@ function PlanSetup({ onClose, onSaved }: { onClose: () => void; onSaved: (messag
         value={s.intensity}
         options={(['easy', 'balanced', 'push'] as Intensity[]).map(v => ({ value: v, label: INTENSITY_LABEL[v] }))}
         onChange={intensity => set({ intensity })}
-        hint={intensityHint(method, s.intensity, newRunner)}
+        hint={intensityHint(method, s.intensity, newRunner, !!s.injured)}
+      />
+
+      <Seg<boolean>
+        label="Running injury in the last 12 months"
+        value={!!s.injured}
+        options={[{ value: false, label: 'No' }, { value: true, label: 'Yes' }]}
+        onChange={injured => set({ injured })}
+        hint={s.injured
+          ? `A previous injury is one of the risk factors for a new one (${EVIDENCE.injury}), so the plan builds as gently as it does for new runners.`
+          : 'Any injury from running that stopped you or made you cut back.'}
       />
 
       <Seg<boolean>
@@ -386,11 +409,13 @@ function methodHint(method: TrainingMethod): string {
   return `${method.summary} From "${title}" by ${authors} (${year}).`
 }
 
-function intensityHint(method: TrainingMethod, intensity: Intensity, newRunner: boolean): string {
-  const hard = method.hard.length ? Math.min(method.hardPerWeek[intensity], newRunner ? 1 : LIMITS.hardPerWeek) : 0
-  const growth = Math.round(weeklyGrowth(method, newRunner ? 'easy' : intensity) * 100)
+function intensityHint(method: TrainingMethod, intensity: Intensity, newRunner: boolean, injured: boolean): string {
+  const gentle = newRunner || injured
+  const hard = method.hard.length ? Math.min(method.hardPerWeek[intensity], gentle ? 1 : LIMITS.hardPerWeek) : 0
+  const growth = Math.round(weeklyGrowth(method, gentle ? 'easy' : intensity) * 100)
   const base = `${hard ? plural(hard, 'hard session') : 'No hard sessions'} a week, and weekly distance grows about ${growth}% a week.`
-  return newRunner ? `${base} Kept gentle while you're new to running.` : base
+  if (newRunner) return `${base} Kept gentle while you're new to running.`
+  return injured ? `${base} Kept gentle after your injury.` : base
 }
 
 /** What the plan would look like: its size, the next week of sessions, and what it took into account. */

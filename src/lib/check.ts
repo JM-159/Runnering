@@ -5,14 +5,15 @@
 // rate and temperature. For easy runs the average heart rate is a fair measure,
 // since the whole run is meant to be easy. For hard sessions it mixes the
 // warm-up, jogs and cool-down with the fast part, so a high average is a sure
-// sign but a normal one proves little; how the session felt fills that gap.
-// One session never changes your paces: that takes a pattern, or a time trial.
+// sign but a normal one proves little; your 0–10 rating of the whole session
+// (Foster et al. 2001) fills that gap. One session never changes your paces:
+// that takes a pattern, or a time trial.
 
 import { addDays, dayKey, daysBetween, fmtDist, fmtPace, parseDay, unit } from './format'
 import type { TrainingMethod } from './method'
 import { easeSession, isHard, pastWeekStrain, usualRestingHr, type PlanFitness } from './plan'
-import { hrZones } from './stats'
-import type { DayHealth, Feel, PlannedRun, Profile, Run, SessionKind } from './types'
+import { hrZones, sum } from './stats'
+import type { DayHealth, PlannedRun, Profile, Run, SessionKind } from './types'
 
 /** Beats per minute an easy run's average may go over its zone before it counts. */
 const HR_LEEWAY = 2
@@ -26,6 +27,50 @@ const EASY_GAP_SEC = 10
 const EASY_STEP_MAX = 10
 
 export const isEasyKind = (k: SessionKind) => k === 'easy' || k === 'long' || k === 'recovery'
+
+/** How a finished session compared with the plan, from its rating. */
+export type Feel = 'easier' | 'planned' | 'harder'
+
+/** The words of Foster et al. 2001's 0–10 scale for a whole session. 6, 8 and 9 have none, so they take the word below. */
+export const RATING_WORDS = ['rest', 'very, very easy', 'easy', 'moderate', 'somewhat hard', 'hard', 'hard', 'very hard', 'very hard', 'very hard', 'maximal']
+
+/**
+ * The plan's 6–20 effort against the 0–10 scale, matched by their words: very light and
+ * very, very easy, light and easy, somewhat hard, hard, very hard, then all-out and maximal.
+ */
+const SCALE_POINTS: [number, number][] = [[6, 0], [9, 1], [11, 2], [12, 3], [13, 4], [15, 5], [17, 7], [19, 9], [20, 10]]
+
+/** A 6–20 effort on the 0–10 scale. */
+export function toTen(effort: number): number {
+  if (effort <= SCALE_POINTS[0][0]) return 0
+  for (let i = 1; i < SCALE_POINTS.length; i++) {
+    const [x0, y0] = SCALE_POINTS[i - 1]
+    const [x1, y1] = SCALE_POINTS[i]
+    if (effort <= x1) return y0 + ((effort - x0) / (x1 - x0)) * (y1 - y0)
+  }
+  return 10
+}
+
+/**
+ * The 0–10 rating a whole session should get, from the plan's effort for it. A hard session's
+ * warm-up, cool-down and jogs bring it down a point, the end of a long run brings it up a point
+ * (two with a stretch at marathon pace), and no session is meant to be maximal.
+ */
+export function expectedRating(p: PlannedRun): [number, number] | null {
+  if (!p.effort) return null
+  let lo = Math.round(toTen(p.effort[0]))
+  let hi = Math.round(toTen(p.effort[1]))
+  if (isHard(p.kind)) lo -= 1
+  if (p.kind === 'long') hi += p.workKm ? 2 : 1
+  hi = Math.min(hi, 9)
+  return [Math.max(1, Math.min(lo, hi)), hi]
+}
+
+/** "5 (hard)". */
+export const ratingText = (n: number) => `${n} (${RATING_WORDS[n] ?? ''})`
+
+/** A run that should be steady and easy all the way, so its average heart rate says how easy it was. */
+const steady = (p: PlannedRun) => isEasyKind(p.kind) && !p.workKm
 
 const median = (xs: number[]) => {
   const s = [...xs].sort((a, b) => a - b)
@@ -45,8 +90,8 @@ export interface CheckContext {
   profile: Profile
   today: Date
   method: TrainingMethod
-  /** How each run felt, by run id. */
-  feel: Record<string, Feel>
+  /** Each rated run's 0–10 rating, by run id. */
+  rating: Record<string, number>
 }
 
 export interface SessionCheck {
@@ -62,7 +107,14 @@ export interface SessionCheck {
   short: boolean
   /** What could explain a high heart rate that day: heat, poor sleep, a raised resting heart rate. */
   causes: string[]
+  /** The runner's 0–10 rating of the whole session. */
+  rating?: number
+  /** The rating the plan expects, lowest first. */
+  expected: [number, number] | null
+  /** The rating against what was expected. */
   feel?: Feel
+  /** The rating times the minutes (Foster et al. 2001), once rated. */
+  load: number | null
 }
 
 const tooHard = (c: SessionCheck) => c.hrHigh || c.feel === 'harder'
@@ -98,12 +150,18 @@ export function checkSessions(c: CheckContext): SessionCheck[] {
     const run = same.reduce((a, b) => (Math.abs(b.distanceKm - p.distanceKm) < Math.abs(a.distanceKm - p.distanceKm) ? b : a))
     const zone = zones && p.zone ? { lo: zones[p.zone - 1].lo, hi: zones[p.zone - 1].hi } : null
     const hr = run.avgHr
+    const rating = c.rating[run.id]
+    const expected = expectedRating(p)
+    // A long run with a stretch at marathon pace mixes two paces, so its average heart rate isn't checked.
+    const mixed = isEasyKind(p.kind) && !steady(p)
     out.push({
       planned: p, run, paceSec: run.movingSec / run.distanceKm, hr, zone,
-      hrHigh: !!(zone && hr != null && hr > zone.hi + (isEasyKind(p.kind) ? HR_LEEWAY : 0)),
+      hrHigh: !!(zone && hr != null && !mixed && hr > zone.hi + (isEasyKind(p.kind) ? HR_LEEWAY : 0)),
       short: run.distanceKm < p.distanceKm * 0.75,
       causes: causesFor(run, c),
-      feel: c.feel[run.id],
+      rating, expected,
+      feel: rating == null || !expected ? undefined : rating > expected[1] ? 'harder' : rating < expected[0] ? 'easier' : 'planned',
+      load: rating == null ? null : Math.round((rating * run.movingSec) / 60),
     })
   }
   return out.sort((a, b) => (a.planned.date < b.planned.date ? 1 : a.planned.date > b.planned.date ? -1 : 0))
@@ -137,8 +195,10 @@ export function sessionAdvice(checks: SessionCheck[], c: CheckContext): Advice |
   const because = andList(last.causes)
   const key = (s: string) => `${s}:${last.run.id}`
   const zone = last.zone
+  const planned = last.expected ? `${last.expected[0]}–${last.expected[1]}` : ''
+  const rated = last.rating != null ? `You rated it ${ratingText(last.rating)}` : ''
 
-  if (isEasyKind(p.kind)) {
+  if (steady(p)) {
     if (last.hrHigh && zone) {
       return {
         level: 'note', key: key('easy-hr'),
@@ -149,8 +209,8 @@ export function sessionAdvice(checks: SessionCheck[], c: CheckContext): Advice |
     if (last.feel === 'harder') {
       return {
         level: 'note', key: key('easy-feel'),
-        title: 'Felt harder than an easy run should',
-        text: `Your heart rate was in range, so the plan doesn't change.${because ? ` ${capital(because)}.` : ''} If easy runs keep feeling hard, look at your sleep and how much you're running.`,
+        title: 'Harder than an easy run should be',
+        text: `${rated}, above the ${planned} planned. Your heart rate was in range, so the plan doesn't change.${because ? ` ${capital(because)}.` : ''} If easy runs keep feeling hard, look at your sleep and how much you're running.`,
       }
     }
     return {
@@ -160,15 +220,17 @@ export function sessionAdvice(checks: SessionCheck[], c: CheckContext): Advice |
     }
   }
 
-  // Hard sessions. The average heart rate includes the warm-up, so how it felt matters most.
+  // Hard sessions, and long runs with a stretch at marathon pace. The average heart rate mixes
+  // the fast part with the easy running around it, so the rating matters most.
   const prevHard = checks.slice(1).find(x => isHard(x.planned.kind) && daysBetween(parseDay(x.planned.date), parseDay(p.date)) <= 14)
   const hrLine = last.hrHigh && zone ? `You averaged ${last.hr} bpm over the whole session, warm-up included, which is above zone ${p.zone} (${zone.lo}–${zone.hi}). ` : ''
+  const ratedLine = last.feel === 'harder' ? `${rated}, above the ${planned} planned. ` : ''
 
   if (last.short && last.feel === 'harder') {
     return {
       level: 'adjust', key: key('short'),
-      title: 'Cut short and felt harder than planned',
-      text: `You ran ${km(last.run.distanceKm)} of the planned ${km(p.distanceKm)}.${because ? ` ${capital(because)}.` : ''} Make the next 2 days easy, then carry on. If it happens again, slow your session paces by 5 s/km.`,
+      title: 'Cut short and harder than planned',
+      text: `You ran ${km(last.run.distanceKm)} of the planned ${km(p.distanceKm)} and rated it ${ratingText(last.rating!)}, above the ${planned} planned.${because ? ` ${capital(because)}.` : ''} Make the next 2 days easy, then carry on. If it happens again, slow your session paces by 5 s/km.`,
       action: { kind: 'ease', days: 2, label: 'Make the next 2 days easy' },
     }
   }
@@ -177,52 +239,56 @@ export function sessionAdvice(checks: SessionCheck[], c: CheckContext): Advice |
       return {
         level: 'note', key: key('hard-cause'),
         title: 'Harder than planned, with a reason',
-        text: `${hrLine}${capital(because)}, which ${last.causes.length > 1 ? 'push' : 'pushes'} heart rate and effort up, so no change is needed. On hot days, run threshold and goal-pace work by effort and accept 5–10 s/km slower.`,
+        text: `${hrLine}${ratedLine}${capital(because)}, which ${last.causes.length > 1 ? 'push' : 'pushes'} heart rate and effort up, so no change is needed. On hot days, run threshold and goal-pace work by effort and accept 5–10 s/km slower.`,
       }
     }
     if (prevHard && tooHard(prevHard) && !prevHard.causes.length) {
       return {
         level: 'adjust', key: key('hard-twice'),
         title: 'Two hard sessions in a row were too hard',
-        text: `${hrLine}With no heat, poor sleep or raised resting heart rate to explain it, the paces are likely ahead of your fitness for now. Slow the coming hard sessions by 5 s/km until a time trial or race shows otherwise.`,
+        text: `${hrLine}${ratedLine}With no heat, poor sleep or raised resting heart rate to explain it, the paces are likely ahead of your fitness for now. Slow the coming hard sessions by 5 s/km until a time trial or race shows otherwise.`,
         action: { kind: 'slowHard', sec: 5, label: `Slow hard sessions by 5 s/km` },
       }
     }
     return {
       level: 'note', key: key('hard-once'),
       title: 'Harder than planned',
-      text: `${hrLine}One session isn't enough to change your paces. Keep your next easy runs truly easy. In the next hard session, if your heart rate passes ${zone ? zone.hi : 'the top of its zone'} in a rep, run the rest of it easier or drop the last rep.`,
+      text: `${hrLine}${ratedLine}One session isn't enough to change your paces. Keep your next easy runs truly easy. In the next hard session, if your heart rate passes ${zone ? zone.hi : 'the top of its zone'} in a rep, run the rest of it easier or drop the last rep.`,
     }
   }
   if (last.feel === 'easier') {
     if (prevHard && prevHard.feel === 'easier' && !prevHard.hrHigh) {
       return {
         level: 'note', key: key('easier-twice'),
-        title: 'Two sessions felt easier than planned',
+        title: 'Two sessions in a row were easier than planned',
         text: 'Your fitness may be ahead of the plan. Keep the paces until a time trial or race confirms it: a faster best raises every pace when you rebuild the plan.',
       }
     }
-    return { level: 'ok', key: key('easier'), title: 'Felt easier than planned', text: 'A good sign. One session isn\'t enough to change your paces.' }
+    return { level: 'ok', key: key('easier'), title: 'Easier than planned', text: `${rated}, below the ${planned} planned. A good sign, but one session isn't enough to change your paces.` }
   }
-  if (last.feel === 'planned') return { level: 'ok', key: key('planned'), title: 'On target', text: 'Felt as planned. Carry on.' }
+  if (last.feel === 'planned') return { level: 'ok', key: key('planned'), title: 'On target', text: `${rated}, inside the ${planned} planned. Carry on.` }
   return {
     level: 'ok', key: key('ask'),
     title: 'Rate it to get advice',
-    text: 'The app only sees your average heart rate for the whole session, warm-up included, so how it felt decides whether anything should change.',
+    text: 'The app only sees your average heart rate for the whole session, warm-up included, so your rating decides whether anything should change.',
   }
 }
 
 // ---- easy pace at an easy heart rate -------------------------------------------
 
-/** Outdoor easy runs of 4 km or more, mostly flat, with a heart rate near the easy zone. */
-function easyRunsFor(runs: Run[], profile: Profile): { run: Run; atRef: number }[] {
+/**
+ * Outdoor easy runs of 4 km or more, mostly flat, with a heart rate near the easy zone. Days
+ * the plan had a stretch at a faster pace are left out.
+ */
+function easyRunsFor(runs: Run[], profile: Profile, planned: PlannedRun[]): { run: Run; atRef: number }[] {
   const zones = zonesOf(profile)
   if (!zones) return []
+  const faster = new Set(planned.filter(p => p.workKm).map(p => p.date))
   const z2 = zones[1]
   const ref = refHr(profile)
   const rest = profile.restingHr
   return runs
-    .filter(r => isEasyKind(r.kind) && r.surface === 'outdoor' && r.avgHr != null && r.distanceKm >= 4 && r.movingSec > 0
+    .filter(r => isEasyKind(r.kind) && r.surface === 'outdoor' && !faster.has(r.start.slice(0, 10)) && r.avgHr != null && r.distanceKm >= 4 && r.movingSec > 0
       && r.avgHr >= z2.lo - 10 && r.avgHr <= z2.hi + 10 && r.avgHr > rest
       && (r.elevGainM == null || r.elevGainM / r.distanceKm <= 15))
     // Heart rate rises roughly in step with speed at easy efforts, so a run at a higher heart
@@ -257,7 +323,7 @@ export interface EasyPace {
 export function easyPaceCheck(c: CheckContext): EasyPace | null {
   const ref = refHr(c.profile)
   if (!ref) return null
-  const all = easyRunsFor(c.runs, c.profile)
+  const all = easyRunsFor(c.runs, c.profile, c.planned)
   const inWindow = (r: Run, fromDays: number, toDays: number) => {
     const d = r.start.slice(0, 10)
     return d > dayKey(addDays(c.today, -toDays)) && d <= dayKey(addDays(c.today, -fromDays))
@@ -364,4 +430,13 @@ export function easeComing(planned: PlannedRun[], planId: string, from: Date, da
   return planned.map(p => (p.planId === planId && p.date >= a && p.date <= b && (isHard(p.kind) || p.kind === 'long')
     ? easeSession(p, method, fit, reason)
     : p))
+}
+
+/** Training load for a week (Foster et al. 2001): each rated run's rating times its minutes, added up. */
+export function weekLoad(runs: Run[], rating: Record<string, number>, start: Date): { load: number; rated: number; runs: number } {
+  const a = dayKey(start)
+  const b = dayKey(addDays(start, 6))
+  const inWeek = runs.filter(r => r.start.slice(0, 10) >= a && r.start.slice(0, 10) <= b)
+  const rated = inWeek.filter(r => rating[r.id] != null)
+  return { load: Math.round(sum(rated, r => (rating[r.id] * r.movingSec) / 60)), rated: rated.length, runs: inWeek.length }
 }

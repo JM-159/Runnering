@@ -43,7 +43,7 @@
     "cutbackPct": 0.5,
     "source": "Methods, Design"
   },
-  "taper": { "keep": [0.75, 0.55] },
+  "taper": { "keep": [0.65, 0.45] },
   "readiness": { "sleepBelow": 60, "restingHrAbove": 5 },
   "notes": [
     "The study followed 48 well-trained endurance athletes, 21 of them runners, for 9 weeks. They had a VO₂ peak of about 63 and trained 10 to 20 hours a week, so with less training behind you the gains may differ.",

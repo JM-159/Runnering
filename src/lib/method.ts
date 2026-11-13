@@ -91,14 +91,14 @@ export const DEFAULT_METHOD: TrainingMethod = {
   id: 'default',
   name: 'Runnering default',
   summary:
-    'A built-in starting point, not taken from a paper. About 80% of your distance is easy, with one or two harder sessions a week. Distance builds gently with a lighter week every fourth week, and there is a two-week taper before a race.',
+    'A built-in starting point, not taken from a single paper. About 80% of your distance is easy, with one or two harder sessions a week, chosen to suit your race. Distance builds gently with a lighter week every fourth week, and there is a two-week taper before a race.',
   source: null,
   easyShare: 0.8,
   hardPerWeek: { easy: 0, balanced: 1, push: 2 },
   easy: { name: 'Easy run', vdotPct: [0.62, 0.7], zone: 2, detail: 'Relaxed, at a pace you could chat at.' },
   long: {
     name: 'Long run', vdotPct: [0.62, 0.7], zone: 2, share: 0.28, maxKm: 32,
-    detail: 'Easy and steady the whole way. Take water if it runs past 90 minutes.',
+    detail: 'Easy and steady the whole way.',
   },
   hard: [
     {
@@ -111,7 +111,8 @@ export const DEFAULT_METHOD: TrainingMethod = {
     },
   ],
   build: { weeklyPct: 0.08, cutbackEvery: 4, cutbackPct: 0.2 },
-  taper: { keep: [0.75, 0.55] },
+  // 35% and then 55% less: 45% on average, inside the 41–60% that worked best in Bosquet et al. 2007.
+  taper: { keep: [0.65, 0.45] },
   readiness: { sleepBelow: 60, restingHrAbove: 5 },
   notes: [],
 }

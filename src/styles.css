@@ -215,8 +215,11 @@ a.day-run:hover { background: color-mix(in srgb, var(--lime) 24%, transparent); 
 .plan-status { margin-top: 12px; color: var(--muted); font-size: 13px; }
 .plan-check { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 14px; }
 .plan-check > p { font-size: 13.5px; }
-.plan-feel { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
-.plan-feel > span { color: var(--muted); font-size: 13px; }
+.plan-rate { display: flex; flex-direction: column; gap: 8px; }
+.plan-rate > span { color: var(--muted); font-size: 13px; }
+.plan-rate small { font-size: 12.5px; }
+.seg.rating button { min-width: 0; padding: 0; }
+.plan-load { margin-top: 12px; font-size: 13px; }
 .seg.small { padding: 3px; }
 .seg.small button { height: 30px; padding: 0 10px; font-size: 13px; }
 .plan-advice { display: flex; flex-direction: column; gap: 4px; }
