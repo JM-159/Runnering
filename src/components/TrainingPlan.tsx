@@ -1,15 +1,19 @@
 // The dashboard's training plan: a card with this week's progress and the
-// next session, a dialog to set the plan up, and a notice that offers to ease
-// today's hard session after poor sleep or a raised resting heart rate.
+// next session, a dialog to set the plan up, and notices that offer to ease
+// today's hard session after poor sleep or a raised resting heart rate, or to
+// shorten a coming run that is now past the single-run limit.
 
 import { useMemo, useState } from 'react'
-import { CalendarRange, Moon, RefreshCw, Trash2 } from 'lucide-react'
+import { CalendarRange, Footprints, Moon, RefreshCw, Trash2 } from 'lucide-react'
 import { addDays, dayKey, fmtDate, fmtDist, fmtPace, parseDay, unit } from '../lib/format'
 import { METHOD_FILES, METHODS, findMethod, type TrainingMethod } from '../lib/method'
-import { buildPlan, checkPlan, easeSession, isHard, planFitness, readinessToday, sessionPhrase, weeklyGrowth, withPlan, type BuiltPlan, type PlanContext } from '../lib/plan'
+import {
+  EVIDENCE, LIMITS, buildPlan, checkPlan, easeSession, effortWord, isHard, isNewRunner, overSingleRun, planFitness,
+  readinessToday, sessionPhrase, shortenRun, weeklyGrowth, withPlan, type BuiltPlan, type PlanContext,
+} from '../lib/plan'
 import { hrZones, lastDays, sum } from '../lib/stats'
 import { useStore } from '../lib/store'
-import { KIND_LABEL, type Intensity, type PlanSettings, type PlannedRun, type Profile, type WeekKind } from '../lib/types'
+import { SESSION_LABEL, type Intensity, type PlanSettings, type PlannedRun, type Profile, type WeekKind } from '../lib/types'
 import { Field, Modal, Seg } from './ui'
 
 /** "Mon" for 1. 7 January 2024 was a Sunday. */
@@ -42,7 +46,7 @@ function whenText(date: string, today: Date): string {
   return fmtDate(parseDay(date), 'long')
 }
 
-/** "4:15–4:30 /km, zone 4 (158–170 bpm)", or whichever parts the session has. */
+/** "4:15–4:30 /km, zone 4 (158–170 bpm), effort 15–17 (hard)", or whichever parts the session has. */
 function targetsText(p: PlannedRun, profile: Profile): string {
   const parts: string[] = []
   if (p.paceLo && p.paceHi) parts.push(`${fmtPace(p.paceLo)}–${fmtPace(p.paceHi)} /${unit()}`)
@@ -50,7 +54,13 @@ function targetsText(p: PlannedRun, profile: Profile): string {
     const z = profile.maxHr > profile.restingHr ? hrZones(profile)[p.zone - 1] : null
     parts.push(z ? `zone ${p.zone} (${z.lo}–${z.hi} bpm)` : `zone ${p.zone}`)
   }
+  if (p.effort) parts.push(`effort ${p.effort[0]}–${p.effort[1]} (${effortWord(p.effort)})`)
   return parts.join(', ')
+}
+
+/** "easy run of 5.0 km", or "strength session". */
+function sessionTitle(p: PlannedRun): string {
+  return p.kind === 'strength' ? 'strength session' : `${SESSION_LABEL[p.kind].toLowerCase()} of ${fmtDist(p.distanceKm, 1)} ${unit()}`
 }
 
 /** Training days the runner already keeps, from the last 8 weeks, with sensible fallbacks. */
@@ -62,7 +72,7 @@ function defaultSettings(ctx: PlanContext): PlanSettings {
   const avgKm = (d: number) => { const rs = onDay(d); return rs.length ? sum(rs, r => r.distanceKm) / rs.length : 0 }
   const longRunDay = days.reduce((a, b) => (avgKm(b) > avgKm(a) ? b : a), days[days.length - 1])
   const next = upcomingRaces(ctx)[0]
-  return { methodId: 'default', days, longRunDay, intensity: 'balanced', raceId: next?.id ?? null, weeks: 8 }
+  return { methodId: 'default', days, longRunDay, intensity: 'balanced', raceId: next?.id ?? null, weeks: 8, strength: false }
 }
 
 const upcomingRaces = (ctx: PlanContext) =>
@@ -141,7 +151,7 @@ export default function TrainingPlan() {
 
       {next && (
         <div className="plan-next">
-          <b>Next: {whenText(next.date, today)}, {KIND_LABEL[next.kind].toLowerCase()} of {fmtDist(next.distanceKm, 1)} {unit()}</b>
+          <b>Next: {whenText(next.date, today)}, {sessionTitle(next)}</b>
           {targetsText(next, profile) && <span className="soft num">{targetsText(next, profile)}</span>}
           {next.note && <span className="muted">{next.note}</span>}
         </div>
@@ -187,6 +197,7 @@ function PlanSetup({ onClose, onSaved }: { onClose: () => void; onSaved: (messag
   const set = (patch: Partial<PlanSettings>) => { setError(''); setS(v => ({ ...v, ...patch })) }
 
   const method = findMethod(s.methodId)
+  const newRunner = isNewRunner(ctx.runs, ctx.today)
   const built = useMemo(() => (s.days.length ? buildPlan(s, method, ctx) : null), [s, method, ctx])
   const problems = useMemo(() => (built ? checkPlan(built, s, method, ctx) : []), [built, s, method, ctx])
   const broken = METHOD_FILES.filter(f => f.error)
@@ -236,7 +247,17 @@ function PlanSetup({ onClose, onSaved }: { onClose: () => void; onSaved: (messag
         value={s.intensity}
         options={(['easy', 'balanced', 'push'] as Intensity[]).map(v => ({ value: v, label: INTENSITY_LABEL[v] }))}
         onChange={intensity => set({ intensity })}
-        hint={intensityHint(method, s.intensity)}
+        hint={intensityHint(method, s.intensity, newRunner)}
+      />
+
+      <Seg<boolean>
+        label="Strength training"
+        value={!!s.strength}
+        options={[{ value: false, label: 'None' }, { value: true, label: 'Twice a week' }]}
+        onChange={strength => set({ strength })}
+        hint={s.strength
+          ? 'Heavy lifts and jumps, on training days without a long run. In the studies, running became more economical after 10 weeks or more.'
+          : 'Heavy lifts and jumps can make running more economical. Add them on two training days a week.'}
       />
 
       <div className="form-2">
@@ -263,10 +284,11 @@ function methodHint(method: TrainingMethod): string {
   return `${method.summary} From "${title}" by ${authors} (${year}).`
 }
 
-function intensityHint(method: TrainingMethod, intensity: Intensity): string {
-  const hard = method.hard.length ? method.hardPerWeek[intensity] : 0
-  const growth = Math.round(weeklyGrowth(method, intensity) * 100)
-  return `${hard ? plural(hard, 'hard session') : 'No hard sessions'} a week, and weekly distance grows about ${growth}% a week.`
+function intensityHint(method: TrainingMethod, intensity: Intensity, newRunner: boolean): string {
+  const hard = method.hard.length ? Math.min(method.hardPerWeek[intensity], newRunner ? 1 : LIMITS.hardPerWeek) : 0
+  const growth = Math.round(weeklyGrowth(method, newRunner ? 'easy' : intensity) * 100)
+  const base = `${hard ? plural(hard, 'hard session') : 'No hard sessions'} a week, and weekly distance grows about ${growth}% a week.`
+  return newRunner ? `${base} Kept gentle while you're new to running.` : base
 }
 
 /** What the plan would look like: its size, the next week of sessions, and what it took into account. */
@@ -289,7 +311,7 @@ function Preview({ built }: { built: BuiltPlan }) {
           {shown.map(p => (
             <li key={p.id}>
               <span>{fmtDate(parseDay(p.date), 'weekday')} {parseDay(p.date).getDate()}</span>
-              <b>{KIND_LABEL[p.kind]}, {fmtDist(p.distanceKm, 1)} {unit()}</b>
+              <b>{p.kind === 'strength' ? 'Strength session' : `${SESSION_LABEL[p.kind]}, ${fmtDist(p.distanceKm, 1)} ${unit()}`}</b>
               {targetsText(p, profile) && <small className="num">{targetsText(p, profile)}</small>}
             </li>
           ))}
@@ -328,6 +350,40 @@ export function ReadinessNotice() {
       <div className="row wrap">
         <button className="btn" onClick={() => update({ readinessDismissed: key })}>Keep the plan</button>
         <button className="btn primary" onClick={() => update({ planned: planned.map(p => (p.id === session.id ? eased : p)) })}>Make it easy</button>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Offers to shorten a run in the coming week that is now more than 10% past your
+ * longest run in the 30 days before it, for example after a missed long run.
+ */
+export function SingleRunNotice() {
+  const { plan, planned, runs, today, update, singleRunDismissed } = useStore()
+  if (!plan) return null
+  const over = overSingleRun(planned, plan.id, runs, today)
+  if (!over || over.run.id === singleRunDismissed) return null
+  const { run, capKm, longestKm } = over
+  const when = whenText(run.date, today)
+  const whenWords = when === 'Today' || when === 'Tomorrow' ? when.toLowerCase() : `on ${when}`
+  const km = (n: number) => `${fmtDist(n, 1)} ${unit()}`
+
+  return (
+    <div className="banner warn">
+      <Footprints size={22} aria-hidden="true" />
+      <div className="grow">
+        <strong>Shorten your {SESSION_LABEL[run.kind].toLowerCase()} {whenWords}?</strong>
+        <p>
+          {longestKm
+            ? `At ${km(run.distanceKm)}, it's more than ${LIMITS.singleRun * 100}% longer than your longest run in the last ${LIMITS.singleRunDays} days (${km(longestKm)}).`
+            : `At ${km(run.distanceKm)}, it's longer than the plan allows after ${LIMITS.singleRunDays} days without a run.`}
+          {' '}{EVIDENCE.singleRun} found overuse injuries rose past that point.
+        </p>
+      </div>
+      <div className="row wrap">
+        <button className="btn" onClick={() => update({ singleRunDismissed: run.id })}>Keep {km(run.distanceKm)}</button>
+        <button className="btn primary" onClick={() => update({ planned: planned.map(p => (p.id === run.id ? shortenRun(p, capKm) : p)) })}>Shorten to {km(capKm)}</button>
       </div>
     </div>
   )

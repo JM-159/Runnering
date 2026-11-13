@@ -25,6 +25,8 @@ export interface Saved {
   plan?: PlanSummary
   /** The day the runner chose to keep a hard session despite poor sleep or a high resting heart rate. */
   readinessDismissed?: string
+  /** A planned run the runner chose to keep although it is now over the single-run limit. */
+  singleRunDismissed?: string
 }
 
 export type HealthRange = 30 | 90 | 365

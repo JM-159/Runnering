@@ -1,34 +1,58 @@
 // Builds a training plan from a method (method.ts) and the runner's own data,
-// and checks each morning whether today's hard session should be eased.
+// and checks each morning whether today's sessions should change.
 //
 // Everything here runs in the browser with no network, and the same data and
 // choices always give the same plan. The method decides the kind of training;
-// LIMITS below keep any method within safe bounds.
+// LIMITS below keep any method within safe bounds, and EVIDENCE names the
+// studies the plan's own rules come from.
 
 import { addDays, dayKey, daysBetween, fmtDate, fmtDist, parseDay, startOfWeek, unit } from './format'
 import { citation, workShare, type HardSession, type MethodSession, type TrainingMethod } from './method'
 import { avg, fitness, lastDays, notNull, records, sum } from './stats'
 import { uid } from './store'
-import type { DayHealth, Intensity, PlanSettings, PlanSummary, PlanWeek, PlannedRun, Profile, Race, Run, RunKind, WeekKind } from './types'
-import { KIND_LABEL } from './types'
+import type { DayHealth, Intensity, PlanSettings, PlanSummary, PlanWeek, PlannedRun, Profile, Race, Run, RunKind, SessionKind, WeekKind } from './types'
+import { SESSION_LABEL } from './types'
 import { paceAtIntensity } from './vdot'
+
+/** Studies behind the plan's own rules, whichever method it follows. */
+export const EVIDENCE = {
+  singleRun: 'Frandsen et al. 2025',
+  newRunners: 'Videbæk et al. 2015',
+  taper: 'Wang et al. 2023',
+  effort: 'Haugen et al. 2022',
+  physiology: 'Joyner & Coyle 2008',
+  strength: 'Eihara et al. 2022 and Llanos-Lagos et al. 2024',
+}
 
 /** Limits no method can change. */
 export const LIMITS = {
-  /** A week is never more than 10% above the biggest week before it. */
+  /**
+   * No run is more than 10% longer than the longest run in the 30 days before it.
+   * Frandsen et al. 2025 found overuse injuries rose once a single run went past
+   * that, while changes in weekly distance showed no such link.
+   */
+  singleRun: 0.1,
+  singleRunDays: 30,
+  /** A week is never more than 10% above the biggest week before it in the plan. */
   growth: 0.1,
-  /** The long run is never more than 30% of the week. */
-  longShare: 0.3,
   /** At most 3 hard sessions a week, and never two on back-to-back days. */
   hardPerWeek: 3,
   /** No hard session in the last 3 days before a race. */
   hardBeforeRace: 3,
+  /** No strength session in the last 4 days before a race. A precaution, not from a study. */
+  strengthBeforeRace: 4,
   /** A plan covers at most 24 weeks. */
   maxWeeks: 24,
 }
 
 const MIN_EASY_KM = 3
 const MIN_HARD_KM = 4
+/** The single-run limit never goes below the shortest session the plan makes. */
+const SINGLE_RUN_FLOOR = MIN_HARD_KM
+/** Runners whose history is shorter than this are new to running (Videbæk et al. 2015). */
+const NEW_RUNNER_DAYS = 91
+/** Strength sessions start light for this many weeks. */
+const STRENGTH_LEARN_WEEKS = 3
 /** The share of the method's weekly build-up used at each intensity. */
 export const GROWTH_SCALE: Record<Intensity, number> = { easy: 0.5, balanced: 0.75, push: 1 }
 
@@ -36,10 +60,16 @@ export const GROWTH_SCALE: Record<Intensity, number> = { easy: 0.5, balanced: 0.
 export const weeklyGrowth = (method: TrainingMethod, intensity: Intensity) =>
   Math.min(LIMITS.growth, method.build.weeklyPct * GROWTH_SCALE[intensity])
 
-export const isHard = (k: RunKind) => k === 'tempo' || k === 'intervals'
+/** How fast the long run grows toward a race of 10 km or more: up to the single-run limit. */
+export const longGrowth = (intensity: Intensity) => LIMITS.singleRun * GROWTH_SCALE[intensity]
+
+export const isHard = (k: SessionKind) => k === 'tempo' || k === 'intervals'
 const floorHalf = (km: number) => Math.floor(km * 2) / 2
+/** Distances round down to the half km, or to 0.1 km under 5 km, where a half km is more than the 10% a run may grow. */
+const floorKm = (km: number) => (km < 5 ? Math.floor(km * 10) / 10 : floorHalf(km))
 const round1 = (n: number) => Math.round(n * 10) / 10
-const fmtKm = (km: number) => `${Number(fmtDist(km, km >= 10 ? 0 : 1))} ${unit()}`
+const fmtKm = (km: number) => `${Number(fmtDist(km, 1))} ${unit()}`
+const gap = (a: Date, b: Date) => Math.abs(daysBetween(a, b))
 
 export interface PlanContext {
   today: Date
@@ -55,6 +85,13 @@ export interface PlanContext {
 export interface BuiltPlan {
   runs: PlannedRun[]
   summary: PlanSummary
+}
+
+/** Whether the runner's history is too short to count them as a regular runner yet. */
+export function isNewRunner(runs: Run[], today: Date): boolean {
+  if (!runs.length) return true
+  const first = runs.reduce((a, r) => (r.start < a ? r.start : a), runs[0].start)
+  return daysBetween(parseDay(first), today) < NEW_RUNNER_DAYS
 }
 
 // ---- fitness and paces ----------------------------------------------------
@@ -81,6 +118,85 @@ export function paceRange(vdot: number | null, pct: [number, number]): { paceLo?
   if (!vdot) return { paceLo: undefined, paceHi: undefined }
   const r5 = (s: number) => Math.round(s / 5) * 5
   return { paceLo: r5(paceAtIntensity(vdot, pct[1])), paceHi: r5(paceAtIntensity(vdot, pct[0])) }
+}
+
+// ---- effort -----------------------------------------------------------------
+
+/** Haugen et al. 2022, Table 3: share of VO₂ max against effort on the 6–20 scale, zone by zone. */
+const EFFORT_POINTS: [number, number][] = [[0.55, 9], [0.7, 12], [0.8, 14], [0.85, 16], [0.9, 18], [1, 20]]
+
+function effortAt(pct: number): number {
+  if (pct <= EFFORT_POINTS[0][0]) return EFFORT_POINTS[0][1]
+  for (let i = 1; i < EFFORT_POINTS.length; i++) {
+    const [x0, y0] = EFFORT_POINTS[i - 1]
+    const [x1, y1] = EFFORT_POINTS[i]
+    if (pct <= x1) return y0 + ((pct - x0) / (x1 - x0)) * (y1 - y0)
+  }
+  return 20
+}
+
+/** How hard a session at these fractions of VDOT should feel, on the 6–20 scale. */
+export const effortRange = (pct: [number, number]): [number, number] => [Math.round(effortAt(pct[0])), Math.round(effortAt(pct[1]))]
+
+const EFFORT_WORDS: [number, string][] = [
+  [8, 'extremely light'], [10, 'very light'], [12, 'light'], [14, 'somewhat hard'],
+  [16, 'hard'], [18, 'very hard'], [19, 'extremely hard'], [20, 'all-out'],
+]
+
+/** "light" for 10–12 on the 6–20 scale. */
+export function effortWord(e: [number, number]): string {
+  const mid = Math.floor((e[0] + e[1]) / 2)
+  return EFFORT_WORDS.find(([top]) => mid <= top)?.[1] ?? 'all-out'
+}
+
+// ---- the single-run limit -----------------------------------------------------
+
+/** A run as a date and a distance: one done, or one on the calendar. */
+export interface Ran { date: string; km: number }
+
+export const ranFrom = (runs: Run[]): Ran[] => runs.map(r => ({ date: r.start.slice(0, 10), km: r.distanceKm }))
+
+/** The longest run in the 30 days before `date`. */
+export function longestBefore(history: Ran[], date: Date): number {
+  const from = dayKey(addDays(date, -LIMITS.singleRunDays))
+  const to = dayKey(date)
+  let best = 0
+  for (const r of history) if (r.date >= from && r.date < to && r.km > best) best = r.km
+  return best
+}
+
+/** The longest a run on `date` may be: 10% past the longest in the 30 days before it. */
+export const runCap = (history: Ran[], date: Date) =>
+  Math.max(SINGLE_RUN_FLOOR, (1 + LIMITS.singleRun) * longestBefore(history, date))
+
+/** Runs the runner planned themselves from today on: the plan counts on them like its own. */
+const manualAhead = (planned: PlannedRun[], todayKey: string): Ran[] =>
+  planned.filter(p => !p.planId && p.kind !== 'strength' && p.date >= todayKey).map(p => ({ date: p.date, km: p.distanceKm }))
+
+/** A planned run cut back to the single-run limit, keeping the same share of it at the target pace. */
+export function shortenRun(p: PlannedRun, km: number): PlannedRun {
+  const f = p.distanceKm > 0 ? km / p.distanceKm : 1
+  return {
+    ...p,
+    distanceKm: km,
+    workKm: p.workKm ? round1(p.workKm * f) : undefined,
+    why: `${p.why ?? ''} Shortened from ${fmtKm(p.distanceKm)} to stay within ${LIMITS.singleRun * 100}% of your longest run in the last ${LIMITS.singleRunDays} days.`.trim(),
+  }
+}
+
+/** The plan's next runs, up to a week ahead, that now go past the single-run limit, e.g. after a missed long run. */
+export function overSingleRun(planned: PlannedRun[], planId: string, runs: Run[], today: Date): { run: PlannedRun; capKm: number; longestKm: number } | null {
+  const from = dayKey(today)
+  const to = dayKey(addDays(today, 6))
+  const done = ranFrom(runs)
+  for (const p of [...planned].sort((a, b) => (a.date < b.date ? -1 : 1))) {
+    if (p.planId !== planId || p.kind === 'strength' || p.date < from || p.date > to) continue
+    const date = parseDay(p.date)
+    const cap = floorKm(runCap(done, date))
+    // Half a km of leeway, so a long run that came out a little short on the watch doesn't count as missed.
+    if (p.distanceKm > cap + 0.5) return { run: p, capKm: cap, longestKm: longestBefore(done, date) }
+  }
+  return null
 }
 
 // ---- sleep and resting heart rate ------------------------------------------
@@ -119,10 +235,11 @@ export function readinessToday(health: DayHealth[], today: Date, method: Trainin
 }
 
 /** "a tempo run", "an interval session", "a long run": a session kind inside a sentence. */
-export function sessionPhrase(kind: RunKind): string {
+export function sessionPhrase(kind: SessionKind): string {
   if (kind === 'tempo') return 'a tempo run'
   if (kind === 'intervals') return 'an interval session'
-  return `a ${KIND_LABEL[kind].toLowerCase()}`
+  if (kind === 'strength') return 'a strength session'
+  return `a ${SESSION_LABEL[kind].toLowerCase()}`
 }
 
 /** A hard or long session turned into a shorter easy run. */
@@ -134,6 +251,7 @@ export function easeSession(p: PlannedRun, method: TrainingMethod, fit: PlanFitn
     distanceKm: Math.min(km, p.distanceKm),
     zone: method.easy.zone,
     workKm: undefined,
+    effort: effortRange(method.easy.vdotPct),
     ...paceRange(fit.vdot, method.easy.vdotPct),
     note: method.easy.detail,
     why: `Eased from ${sessionPhrase(p.kind)} because ${reason}.`,
@@ -148,8 +266,6 @@ interface Slot { date: Date; kind: RunKind; km: number; def: MethodSession; work
 function lastOfWeek(days: number[], weekStart: 0 | 1): number {
   return [...days].sort((a, b) => ((a - weekStart + 7) % 7) - ((b - weekStart + 7) % 7)).pop() ?? 0
 }
-
-const gap = (a: Date, b: Date) => Math.abs(daysBetween(a, b))
 
 /** Picks up to `n` dates for hard sessions, as far apart as possible and never next to `avoid`. */
 function pickHard(candidates: Date[], n: number, avoid: Date[]): Date[] {
@@ -171,24 +287,34 @@ function pickHard(candidates: Date[], n: number, avoid: Date[]): Date[] {
 }
 
 interface WeekInput {
+  /** The week's distance; hard sessions take a share of it. */
   target: number
+  /** What is left of it after runs already done or planned by hand. */
   room: number
+  /** How long this week's long run aims to be. */
+  long: number
   avail: Date[]
   longDate?: Date
   hardDates: Date[]
   hardDefs: HardSession[]
   method: TrainingMethod
+  /** The longest a run on a date may be (the single-run limit). */
+  cap: (d: Date) => number
+  /** In a taper, room is kept for this many short easy runs, so you keep your usual number of runs. */
+  keepEasy: number
 }
 
+interface Filled { slots: Slot[]; longMerged: boolean; longKm: number }
+
 /** Shares a week's distance out over its days. Returns null when the hard sessions don't fit. */
-function fillWeek(w: WeekInput): { slots: Slot[]; longMerged: boolean } | null {
-  const { method, target, room } = w
+function fillWeek(w: WeekInput): Filled | null {
+  const { method, target, room, cap } = w
   const hardKeys = new Set(w.hardDates.map(dayKey))
   const longKey = w.longDate ? dayKey(w.longDate) : null
   let easyDates = w.avail.filter(d => !hardKeys.has(dayKey(d)) && dayKey(d) !== longKey)
 
   // Hard sessions take the method's share of the week, but are never shorter than MIN_HARD_KM.
-  let hard = w.hardDefs.map(d => Math.max(d.share * target, MIN_HARD_KM))
+  let hard = w.hardDefs.map((d, i) => Math.min(Math.max(d.share * target, MIN_HARD_KM), cap(w.hardDates[i])))
   const hardSum = () => sum(hard, k => k)
   // Only the part at the target pace counts as hard, and it stays within the method's hard share.
   const work = () => sum(hard.map((k, i) => k * workShare(w.hardDefs[i])), k => k)
@@ -196,11 +322,8 @@ function fillWeek(w: WeekInput): { slots: Slot[]; longMerged: boolean } | null {
   if (work() > workCap) { const f = workCap / work(); hard = hard.map(k => k * f) }
   if (hard.some(k => k < MIN_HARD_KM) || hardSum() > room) return null
 
-  let long = 0
-  if (w.longDate) {
-    const even = (room - hardSum()) / (easyDates.length + 1)
-    long = Math.min(LIMITS.longShare * target, method.long.maxKm, Math.max(method.long.share * target, even), room - hardSum())
-  }
+  const reserve = MIN_EASY_KM * Math.min(w.keepEasy, easyDates.length)
+  let long = w.longDate ? Math.max(0, Math.min(w.long, cap(w.longDate), room - hardSum() - reserve)) : 0
   let easy = room - hardSum() - long
   // An easy day too short to be worth running is left as a rest day, starting with the ones next to hard days.
   const busy = [...w.hardDates, ...(w.longDate ? [w.longDate] : [])]
@@ -213,28 +336,34 @@ function fillWeek(w: WeekInput): { slots: Slot[]; longMerged: boolean } | null {
     return easyDates.length ? easy / easyDates.length : 0
   }
   let perEasy = spread()
-  // While weeks are short, the long-run day is an easy run like the others.
-  const longMerged = !!w.longDate && (long < MIN_EASY_KM || long <= perEasy)
+  // While the long run is shorter than the shortest hard session, the long-run day is an easy run like the others.
+  const longMerged = !!w.longDate && long < MIN_HARD_KM
   if (longMerged) {
     easyDates = [...easyDates, w.longDate!].sort((a, b) => a.getTime() - b.getTime())
     easy += long
     long = 0
     perEasy = spread()
   }
+  // Easy runs are never longer than the long run, and never past the single-run limit.
+  const easyKm = (d: Date) => floorKm(Math.min(perEasy, cap(d), long > 0 ? long : Infinity))
 
-  const planned = hardSum() + long + perEasy * easyDates.length
+  const planned = hardSum() + long + sum(easyDates, easyKm)
   // A little stricter than checkPlan's 5% leeway, so rounding distances down can't tip a week over.
   if (planned > 0 && (planned - work()) / planned < method.easyShare - 0.03) return null
 
   const slots: Slot[] = [
     ...w.hardDates.map((date, i) => {
-      const km = floorHalf(hard[i])
+      const km = floorKm(hard[i])
       return { date, kind: w.hardDefs[i].kind as RunKind, km, def: w.hardDefs[i] as MethodSession, workKm: round1(km * workShare(w.hardDefs[i])) }
     }),
-    ...(w.longDate && long > 0 ? [{ date: w.longDate, kind: 'long' as RunKind, km: floorHalf(long), def: method.long as MethodSession }] : []),
-    ...easyDates.map(date => ({ date, kind: 'easy' as RunKind, km: floorHalf(perEasy), def: method.easy })),
+    ...(w.longDate && long > 0 ? [{ date: w.longDate, kind: 'long' as RunKind, km: floorKm(long), def: method.long as MethodSession }] : []),
+    ...easyDates.map(date => ({ date, kind: 'easy' as RunKind, km: easyKm(date), def: method.easy })),
   ]
-  return { slots: slots.filter(s => s.km >= MIN_EASY_KM).sort((a, b) => a.date.getTime() - b.date.getTime()), longMerged }
+  return {
+    slots: slots.filter(s => s.km >= MIN_EASY_KM).sort((a, b) => a.date.getTime() - b.date.getTime()),
+    longMerged,
+    longKm: longMerged ? 0 : floorKm(long),
+  }
 }
 
 const WEEK_WORDS: Record<WeekKind, string> = {
@@ -245,6 +374,12 @@ const WEEK_WORDS: Record<WeekKind, string> = {
   race: 'race week',
 }
 
+const STRENGTH: Record<'learn' | 'heavy' | 'taper', string> = {
+  learn: 'Start light while you learn the moves: 2 sets of 8–10 squats, deadlifts or step-ups at a weight you could lift several more times, then 2 sets of 10 small two-footed hops.',
+  heavy: 'Heavy lifts, then jumps: 3 sets of 3–5 squats or deadlifts at a weight you could lift only 1 or 2 more times, resting 2–3 minutes between sets, then 3 sets of 6–8 box jumps or bounds.',
+  taper: 'Lighter this week: 2 sets of the same lifts and a few jumps, so your legs stay fresh.',
+}
+
 export function buildPlan(settings: PlanSettings, method: TrainingMethod, ctx: PlanContext): BuiltPlan {
   const { today, profile } = ctx
   const todayKey = dayKey(today)
@@ -253,6 +388,8 @@ export function buildPlan(settings: PlanSettings, method: TrainingMethod, ctx: P
 
   const days = [...new Set(settings.days)].filter(d => Number.isInteger(d) && d >= 0 && d <= 6)
   const longDay = days.includes(settings.longRunDay) ? settings.longRunDay : lastOfWeek(days, profile.weekStart)
+  // With a single training day a week there is no separate long run.
+  const hasLong = days.length >= 2
 
   // ---- how long the plan runs
   const firstWeek = startOfWeek(today, profile.weekStart)
@@ -274,24 +411,37 @@ export function buildPlan(settings: PlanSettings, method: TrainingMethod, ctx: P
   // ---- where the runner is now
   const before = lastDays(ctx.runs, addDays(firstWeek, -1), 28)
   let base = sum(before, r => r.distanceKm) / 4
-  if (base < 1) {
-    base = Math.min(15, MIN_EASY_KM * Math.max(1, days.length))
-    notes.push(`There are no runs in the 4 weeks before this one, so the plan starts gently at about ${fmtKm(base)} a week.`)
-  } else {
-    notes.push(`It starts from your average of ${fmtKm(base)} a week over the last 4 weeks.`)
-  }
+  const noRecent = base < 1
+  if (noRecent) base = Math.min(15, MIN_EASY_KM * Math.max(1, days.length))
+  // A typical long run: the average of each recent week's longest run, races left out.
+  const weekLongs = [1, 2, 3, 4].map(i => {
+    const from = dayKey(addDays(firstWeek, -7 * i))
+    const to = dayKey(addDays(firstWeek, -7 * (i - 1)))
+    return Math.max(0, ...before.filter(r => r.kind !== 'race' && r.start.slice(0, 10) >= from && r.start.slice(0, 10) < to).map(r => r.distanceKm))
+  }).filter(km => km > 0)
+  const typicalLong = weekLongs.length ? avg(weekLongs) : 0
+  const done = ranFrom(ctx.runs)
+  const startCap = runCap(done, addDays(today, 1))
+  const recentLong = Math.max(0, ...lastDays(ctx.runs, today, LIMITS.singleRunDays).filter(r => r.kind !== 'race').map(r => r.distanceKm))
 
-  const fit = planFitness(ctx.runs, today)
-  if (fit.vdot) notes.push(`Paces come from a VDOT of ${fit.vdot.toFixed(1)}, from ${fit.from}.`)
-  else notes.push('There is no timed run or VO₂ max estimate yet, so sessions have heart-rate zones but no pace targets.')
-  const vo2 = ctx.runs.find(r => r.vo2max != null)?.vo2max
-  if (fit.vdot && vo2 && !fit.from.includes('VO₂') && Math.abs(vo2 - fit.vdot) / fit.vdot > 0.1) {
-    notes.push(`Your watch's VO₂ max of ${vo2.toFixed(1)} is ${vo2 > fit.vdot ? 'well above' : 'well below'} that. Paces follow the VDOT because it comes from what you have actually run.`)
-  }
-  const zonesOk = profile.maxHr > profile.restingHr
-  notes.push(zonesOk
-    ? `Heart-rate zones use the resting (${profile.restingHr} bpm) and max (${profile.maxHr} bpm) heart rate on your profile.`
-    : 'Set your resting and max heart rate on your profile to get heart-rate zones.')
+  const newRunner = isNewRunner(ctx.runs, today)
+  // New runners build at the gentlest rate whatever intensity they pick.
+  const pace: Intensity = newRunner ? 'easy' : settings.intensity
+  const growth = weeklyGrowth(method, pace)
+  const wantHard = method.hard.length ? Math.min(LIMITS.hardPerWeek, method.hardPerWeek[settings.intensity], newRunner ? 1 : LIMITS.hardPerWeek) : 0
+
+  // Toward a race of 10 km or more the long run builds toward the race distance, as fast as the
+  // single-run limit allows at this intensity. Otherwise it grows with the rest of the week.
+  const longBuild = !!(race && raceInPlan && race.distanceKm >= 10)
+  const longRate = longBuild ? longGrowth(pace) : growth
+  const longMax = longBuild ? Math.min(method.long.maxKm, race!.distanceKm) : method.long.maxKm
+  const startLong = Math.max(typicalLong, method.long.share * base, longBuild && recentLong < longMax ? Math.min(longMax, recentLong * (1 + longRate)) : 0)
+  const L0 = hasLong ? Math.min(startCap, method.long.maxKm, startLong) : 0
+  // The rest of the week starts from the rest of your recent running, and has room for at least
+  // a short run or two on your other training days, so adding a day never shortens your long run.
+  const others = hasLong ? days.length - 1 : days.length
+  const minOthers = [wantHard ? MIN_HARD_KM : MIN_EASY_KM, MIN_EASY_KM].slice(0, Math.min(2, others))
+  const R0 = Math.max(base - L0, sum(minOthers, k => k))
 
   // Poor sleep or a raised resting heart rate over the past week holds the first two weeks steady.
   const weekAgo = dayKey(addDays(today, -7))
@@ -302,41 +452,80 @@ export function buildPlan(settings: PlanSettings, method: TrainingMethod, ctx: P
   const poorSleep = sleeps.length >= 4 && avg(sleeps) < method.readiness.sleepBelow
   const highHr = rests.length >= 4 && usual != null && avg(rests) - usual >= method.readiness.restingHrAbove
   const tired = poorSleep || highHr
+
+  // ---- weekly targets: the long run and the rest of the week each grow at their own pace
+  const keep = method.taper.keep
+  const taperLen = raceInPlan ? Math.min(keep.length, nWeeks) : 0
+  const targets: { start: Date; target: number; long: number; kind: WeekKind }[] = []
+  let peakL = L0
+  let peakR = R0
+  let skippedCutback = false
+  for (let w = 0; w < nWeeks; w++) {
+    const start = addDays(firstWeek, w * 7)
+    const t = w - (nWeeks - taperLen)
+    let L = peakL
+    let R = peakR
+    let kind: WeekKind = 'build'
+    const cutback = method.build.cutbackEvery > 1 && (w + 1) % method.build.cutbackEvery === 0
+    if (t >= 0) {
+      const k = keep[keep.length - taperLen + t]
+      L = peakL * k
+      R = peakR * k
+      kind = 'taper'
+    } else if (w === 0) {
+      kind = tired ? 'hold' : 'build'
+    } else if (cutback && !(taperLen && t === -1)) {
+      L = peakL * (1 - method.build.cutbackPct)
+      R = peakR * (1 - method.build.cutbackPct)
+      kind = 'cutback'
+    } else if (tired && w < 2) {
+      kind = 'hold'
+    } else {
+      // A harder week right before the taper helped in Wang et al. 2023, so it is never a lighter one.
+      if (cutback) skippedCutback = true
+      L = peakL >= longMax ? peakL : Math.min(longMax, peakL * (1 + longRate))
+      R = peakR * (1 + growth)
+      peakL = L
+      peakR = R
+    }
+    if (raceInPlan && w === nWeeks - 1) kind = 'race'
+    targets.push({ start, target: L + R, long: L, kind })
+  }
+
+  // ---- notes on where the plan starts
+  const firstTarget = targets[0]?.target ?? 0
+  if (noRecent) {
+    notes.push(`There are no runs in the 4 weeks before this one, so the plan starts gently at about ${fmtKm(firstTarget)} a week.`)
+  } else {
+    notes.push(`It starts from your average of ${fmtKm(base)} a week over the last 4 weeks.`)
+    if (firstTarget > base * (1 + LIMITS.growth) + 0.05) {
+      notes.push(`Your first week is bigger, about ${fmtKm(firstTarget)}, because it keeps a long run near your recent longest and adds short runs on your other training days. ${EVIDENCE.singleRun} found injuries followed single runs that went well past the recent longest, not weeks that grew.`)
+    }
+  }
+  notes.push(`No run is more than ${LIMITS.singleRun * 100}% longer than the longest you ran in the ${LIMITS.singleRunDays} days before it: past that point ${EVIDENCE.singleRun} found more overuse injuries. If you miss a long run, the dashboard offers to shorten the next one.`)
+  if (newRunner) {
+    notes.push(`Your running history starts less than ${Math.round(NEW_RUNNER_DAYS / 7)} weeks ago. ${EVIDENCE.newRunners} found new runners get injured about twice as often, so distance builds at the gentlest rate and there is at most one hard session a week.`)
+  }
+
+  const fit = planFitness(ctx.runs, today)
+  if (fit.vdot) notes.push(`Paces come from a VDOT of ${fit.vdot.toFixed(1)}, from ${fit.from}.`)
+  else notes.push('There is no timed run or VO₂ max estimate yet, so sessions have heart-rate zones and effort but no pace targets.')
+  const vo2 = ctx.runs.find(r => r.vo2max != null)?.vo2max
+  if (fit.vdot && vo2 && !fit.from.includes('VO₂') && Math.abs(vo2 - fit.vdot) / fit.vdot > 0.1) {
+    notes.push(vo2 > fit.vdot
+      ? `Your watch's VO₂ max of ${vo2.toFixed(1)} is well above that. Paces follow the VDOT because it comes from what you have actually run. ${EVIDENCE.physiology} explain that race times also depend on how much of your VO₂ max you can hold and on running economy, so a gap like this suggests threshold runs and strength work may help you most. It can also mean your best timed run wasn't all-out.`
+      : `Your watch's VO₂ max of ${vo2.toFixed(1)} is well below that. Paces follow the VDOT because it comes from what you have actually run.`)
+  }
+  const zonesOk = profile.maxHr > profile.restingHr
+  notes.push(zonesOk
+    ? `Heart-rate zones use the resting (${profile.restingHr} bpm) and max (${profile.maxHr} bpm) heart rate on your profile.`
+    : 'Set your resting and max heart rate on your profile to get heart-rate zones.')
+  notes.push(`Effort is on the 6–20 scale ${EVIDENCE.effort} use, where 6 is resting and 20 is all-out. Go by pace, heart rate and effort together: on a hot or tired day, slow down to keep your heart rate and effort in range.`)
   if (tired) {
     const why = poorSleep && highHr
       ? `your sleep score has averaged ${Math.round(avg(sleeps))} and your resting heart rate is ${Math.round(avg(rests) - usual!)} bpm above usual`
       : poorSleep ? `your sleep score has averaged ${Math.round(avg(sleeps))}` : `your resting heart rate is ${Math.round(avg(rests) - usual!)} bpm above usual`
     notes.push(`Over the past week ${why}, so the first two weeks hold your distance steady instead of building.`)
-  }
-
-  // ---- weekly targets
-  const growth = weeklyGrowth(method, settings.intensity)
-  const keep = method.taper.keep
-  const taperLen = raceInPlan ? Math.min(keep.length, nWeeks) : 0
-  const targets: { start: Date; target: number; kind: WeekKind }[] = []
-  let peak = base
-  for (let w = 0; w < nWeeks; w++) {
-    const start = addDays(firstWeek, w * 7)
-    const t = w - (nWeeks - taperLen)
-    let target = peak * (1 + growth)
-    let kind: WeekKind = 'build'
-    if (t >= 0) {
-      target = peak * keep[keep.length - taperLen + t]
-      kind = 'taper'
-    } else if (w === 0) {
-      target = base
-      kind = tired ? 'hold' : 'build'
-    } else if (method.build.cutbackEvery > 1 && (w + 1) % method.build.cutbackEvery === 0) {
-      target = peak * (1 - method.build.cutbackPct)
-      kind = 'cutback'
-    } else if (tired && w < 2) {
-      target = peak
-      kind = 'hold'
-    } else {
-      peak = target
-    }
-    if (raceInPlan && w === nWeeks - 1) kind = 'race'
-    targets.push({ start, target, kind })
   }
 
   // ---- sessions
@@ -345,9 +534,11 @@ export function buildPlan(settings: PlanSettings, method: TrainingMethod, ctx: P
   // Hard runs the runner planned themselves count when keeping hard days apart.
   const manualHard = manual.filter(p => isHard(p.kind) && p.date >= todayKey).map(p => parseDay(p.date))
   const ranToday = ctx.runs.some(r => r.start.startsWith(todayKey))
-  const wantHard = method.hard.length ? Math.min(LIMITS.hardPerWeek, method.hardPerWeek[settings.intensity]) : 0
   const lastHardBefore = race && raceInPlan ? dayKey(addDays(parseDay(race.date), -LIMITS.hardBeforeRace)) : null
   const ref = (page?: string) => citation(method, page)
+  // Runs done, runs planned by hand, and the plan's own runs as they are placed: the single-run limit counts them all.
+  const history: Ran[] = [...done, ...manualAhead(ctx.planned, todayKey)]
+  const cap = (d: Date) => runCap(history, d)
 
   const out: PlannedRun[] = []
   const weeks: PlanWeek[] = []
@@ -358,6 +549,12 @@ export function buildPlan(settings: PlanSettings, method: TrainingMethod, ctx: P
   let longMerged = false
   let restDays = false
   let longest = 0
+  let lastEasyCount = 0
+
+  const push = (p: Omit<PlannedRun, 'id' | 'planId'>) => {
+    out.push({ id: `p${uid()}`, planId: id, ...p })
+    history.push({ date: p.date, km: p.distanceKm })
+  }
 
   targets.forEach((wk, w) => {
     const dates = Array.from({ length: 7 }, (_, i) => addDays(wk.start, i))
@@ -370,30 +567,52 @@ export function buildPlan(settings: PlanSettings, method: TrainingMethod, ctx: P
       return days.includes(d.getDay()) && k >= todayKey && k <= endKey && !(k === todayKey && ranToday)
         && !manualDates.has(k) && !(race && raceInPlan && k >= race.date)
     })
+    const fullWeek = avail.length >= days.length
     weeks.push({ start: from, kind: wk.kind, targetKm: round1(wk.target) })
     const head = `Week ${w + 1} of ${nWeeks}, ${WEEK_WORDS[wk.kind]}.`
 
     if (wk.kind === 'race' && race) {
-      // Race week: only short easy runs before the race.
-      const room = Math.max(0, wk.target - race.distanceKm - doneKm - manualKm)
-      const km = floorHalf(Math.min(8, Math.max(MIN_EASY_KM, avail.length ? room / avail.length : 0)))
+      // Race week keeps your usual running days and one short faster session (Wang et al. 2023),
+      // with less distance. The race itself isn't counted in the week's distance.
+      const budget = Math.max(0, wk.target - doneKm - manualKm)
+      const hardOk = wantHard > 0 && method.hard.length > 0
+      const hardDate = hardOk ? pickHard(avail.filter(d => !lastHardBefore || dayKey(d) <= lastHardBefore), 1, [...prevHard, ...manualHard, ...(prevLong ? [prevLong] : [])])[0] : undefined
+      const def = method.hard[hardIdx % Math.max(1, method.hard.length)]
+      const hardKm = hardDate ? floorKm(Math.min(cap(hardDate), Math.max(MIN_HARD_KM, def.share * wk.target))) : 0
+      const easyDates = avail.filter(d => d !== hardDate)
+      // The day before the race is a short shakeout at most.
+      const easyKm = (d: Date) => floorKm(Math.min(daysBetween(d, parseDay(race.date)) <= 1 ? MIN_EASY_KM + 1 : 8, cap(d),
+        Math.max(MIN_EASY_KM, easyDates.length ? (budget - hardKm) / easyDates.length : 0)))
+      const total = hardKm + sum(easyDates, easyKm)
+      // Fewer repeats than usual: the part at the target pace stays within the method's hard share.
+      const workKm = hardDate ? Math.min(round1(hardKm * workShare(def)), Math.floor((1 - method.easyShare - 0.03) * total * 10) / 10) : 0
       for (const date of avail) {
-        out.push({
-          id: `p${uid()}`, planId: id, date: dayKey(date), kind: 'easy', distanceKm: km,
-          note: 'Short and relaxed, so you arrive at the race fresh.',
-          ...paceRange(fit.vdot, method.easy.vdotPct), zone: zonesOk ? method.easy.zone : undefined,
-          why: `Race week: ${race.name} is on ${fmtDate(parseDay(race.date), 'long')}. Easy run from ${ref(method.easy.source)}.`,
-        })
+        if (date === hardDate && workKm >= 1) {
+          push({
+            date: dayKey(date), kind: def.kind, distanceKm: hardKm, workKm,
+            note: `${def.detail} Shorter than usual, with about ${fmtKm(workKm)} at the target pace: enough to keep your legs used to it without tiring them.`,
+            ...paceRange(fit.vdot, def.vdotPct), zone: zonesOk ? def.zone : undefined, effort: effortRange(def.vdotPct),
+            why: `Race week: ${race.name} is on ${fmtDate(parseDay(race.date), 'long')}. A short ${def.name.toLowerCase()} keeps the intensity in the taper (${EVIDENCE.taper}).`,
+          })
+        } else {
+          push({
+            date: dayKey(date), kind: 'easy', distanceKm: date === hardDate ? floorKm(Math.min(hardKm, 8)) : easyKm(date),
+            note: 'Short and relaxed, so you arrive at the race fresh.',
+            ...paceRange(fit.vdot, method.easy.vdotPct), zone: zonesOk ? method.easy.zone : undefined, effort: effortRange(method.easy.vdotPct),
+            why: `Race week: ${race.name} is on ${fmtDate(parseDay(race.date), 'long')}. Easy run from ${ref(method.easy.source)}.`,
+          })
+        }
       }
       return
     }
 
     const room = Math.max(0, wk.target - doneKm - manualKm)
-    // With fewer than 3 training days a week, every run is an ordinary one: there is no separate long run.
-    const longDate = days.length >= 3 ? avail.find(d => d.getDay() === longDay) : undefined
-    const hardCap = wk.kind === 'taper' ? Math.min(1, wantHard) : wantHard
+    const longDate = hasLong ? avail.find(d => d.getDay() === longDay) : undefined
+    // The taper keeps the usual number of hard sessions, only shorter (Wang et al. 2023).
+    const hardCap = wantHard
     const candidates = avail.filter(d => d !== longDate && (!lastHardBefore || dayKey(d) <= lastHardBefore))
-    let filled: ReturnType<typeof fillWeek> = null
+    const keepEasy = wk.kind === 'taper' ? lastEasyCount : 0
+    let filled: Filled | null = null
     let used = 0
     for (let h = Math.min(hardCap, candidates.length); h >= 0; h--) {
       // First keep hard days away from long runs too; if they don't fit, only away from each other.
@@ -401,38 +620,107 @@ export function buildPlan(settings: PlanSettings, method: TrainingMethod, ctx: P
       if (hardDates.length < h) hardDates = pickHard(candidates, h, [...prevHard, ...manualHard])
       if (hardDates.length < h) continue
       const hardDefs = hardDates.map((_, i) => method.hard[(hardIdx + i) % method.hard.length])
-      filled = fillWeek({ target: wk.target, room, avail, longDate, hardDates, hardDefs, method })
-      if (filled) { used = h; break }
+      const f = fillWeek({ target: wk.target, room, long: wk.long, avail, longDate, hardDates, hardDefs, method, cap, keepEasy })
+      if (!f) continue
+      // A hard session never squeezes the long run much below what it could be; drop the hard session instead.
+      // A taper lets it squeeze more, since keeping the intensity matters more there than the long run.
+      const could = longDate ? floorKm(Math.min(wk.long, cap(longDate), room)) : 0
+      const squeezed = !!longDate && could >= MIN_EASY_KM && f.longKm < could * (wk.kind === 'taper' ? 0.7 : 0.9)
+      if (!squeezed) { filled = f; used = h; break }
+      if (!filled || f.longKm > filled.longKm) { filled = f; used = h }
     }
     if (!filled) return
     // Only full weeks count: a part week, like this one, naturally has fewer.
-    if (used < hardCap && avail.length >= days.length) fewerHard = true
+    if (used < hardCap && fullWeek) fewerHard = true
     if (filled.longMerged) longMerged = true
-    if (avail.length >= days.length && filled.slots.length < avail.length) restDays = true
+    if (fullWeek && filled.slots.length < avail.length && wk.kind !== 'taper') restDays = true
     hardIdx += used
 
     for (const s of filled.slots) {
       if (s.kind === 'long') longest = Math.max(longest, s.km)
-      out.push({
-        id: `p${uid()}`, planId: id, date: dayKey(s.date), kind: s.kind, distanceKm: s.km,
+      push({
+        date: dayKey(s.date), kind: s.kind, distanceKm: s.km,
         note: s.workKm ? `${s.def.detail} About ${fmtKm(s.workKm)} of it at the target pace.` : s.def.detail,
-        ...paceRange(fit.vdot, s.def.vdotPct), zone: zonesOk ? s.def.zone : undefined, workKm: s.workKm,
+        ...paceRange(fit.vdot, s.def.vdotPct), zone: zonesOk ? s.def.zone : undefined, workKm: s.workKm, effort: effortRange(s.def.vdotPct),
         why: `${head} ${s.def.name} from ${ref(s.def.source)}.`,
       })
     }
+    if (fullWeek && wk.kind !== 'taper') lastEasyCount = filled.slots.filter(s => s.kind === 'easy').length
     const placedHard = filled.slots.filter(s => isHard(s.kind)).map(s => s.date)
     if (placedHard.length) prevHard = placedHard
     const placedLong = filled.slots.find(s => s.kind === 'long')
     if (placedLong) prevLong = placedLong.date
   })
 
-  if (fewerHard) notes.push('Some weeks have fewer hard sessions than the method asks for. That keeps hard days apart and most of your running easy. More training days, or more weekly distance, would fit more in.')
-  if (longMerged) notes.push('While your weeks are short, the long-run day is an easy run like the others. Long runs start once the weekly distance grows.')
+  // ---- strength sessions, once the runs are in place
+  let fewerStrength = false
+  if (settings.strength) {
+    const kindsOn = new Map<string, SessionKind[]>()
+    for (const p of [...out, ...manual.filter(p => p.date >= todayKey)]) kindsOn.set(p.date, [...(kindsOn.get(p.date) ?? []), p.kind])
+    const on = (d: Date) => kindsOn.get(dayKey(d)) ?? []
+    const raceDay = race && raceInPlan ? parseDay(race.date) : null
+    let last: Date | null = null
+    let strengthWeeks = 0
+    targets.forEach((wk, w) => {
+      if (wk.kind === 'race') return
+      const want = wk.kind === 'taper' ? 1 : 2
+      const dates = Array.from({ length: 7 }, (_, i) => addDays(wk.start, i))
+      const open = dates.filter(d => days.includes(d.getDay()) && dayKey(d) >= todayKey && dayKey(d) <= endKey)
+      const candidates = open.filter(d => {
+        if (raceDay && daysBetween(d, raceDay) < LIMITS.strengthBeforeRace) return false
+        if (on(d).includes('long')) return false
+        // Not the day before a hard session or a long run, so your legs are fresh for it.
+        return !on(addDays(d, 1)).some(k => isHard(k) || k === 'long')
+      })
+      // Days with an easy run first, then training days the plan left free, then hard days.
+      const rank = (d: Date) => (on(d).some(isHard) ? 2 : on(d).length ? 0 : 1)
+      const picked: Date[] = []
+      for (const d of [...candidates].sort((a, b) => rank(a) - rank(b) || a.getTime() - b.getTime())) {
+        if (picked.length >= want) break
+        if ([...picked, ...(last ? [last] : [])].some(x => gap(x, d) < 2)) continue
+        picked.push(d)
+      }
+      if (picked.length < want && dates.every(d => dayKey(d) >= todayKey && dayKey(d) <= endKey)) fewerStrength = true
+      if (!picked.length) return
+      picked.sort((a, b) => a.getTime() - b.getTime())
+      const phase = wk.kind === 'taper' ? 'taper' : strengthWeeks < STRENGTH_LEARN_WEEKS ? 'learn' : 'heavy'
+      for (const d of picked) {
+        out.push({
+          id: `p${uid()}`, planId: id, date: dayKey(d), kind: 'strength', distanceKm: 0, note: STRENGTH[phase],
+          why: `Week ${w + 1} of ${nWeeks}, ${WEEK_WORDS[wk.kind]}. Strength from ${EVIDENCE.strength}.`,
+        })
+      }
+      strengthWeeks++
+      last = picked[picked.length - 1]
+    })
+  }
+  // By date, with a strength session after the day's run.
+  out.sort((a, b) => (a.date !== b.date ? (a.date < b.date ? -1 : 1) : Number(a.kind === 'strength') - Number(b.kind === 'strength')))
+
+  // ---- notes on what the plan does
+  if (raceInPlan && taperLen) {
+    const drops = keep.slice(keep.length - taperLen).map(k => `${Math.round((1 - k) * 100)}%`)
+    notes.push(`The last ${taperLen === 1 ? 'week tapers' : `${taperLen} weeks taper`}: distance drops by ${drops.join(' and then ')} from your peak, but you keep your usual running days and a short faster session up to ${LIMITS.hardBeforeRace} days before the race. ${EVIDENCE.taper} found that kind of taper works best.${skippedCutback ? ' The week before it is never a lighter one, since a harder week before the taper helped in the same review.' : ''}`)
+  }
+  if (fewerHard) notes.push('Some weeks have fewer hard sessions than the method asks for. That keeps hard days apart, your long run long and most of your running easy. More training days, or more weekly distance, would fit more in.')
+  if (longMerged) notes.push('While your long run is short, the long-run day is an easy run like the others.')
   if (restDays) notes.push(`Every run is at least ${fmtKm(MIN_EASY_KM)}, so while your weeks are short some of your training days are rest days.`)
-  if (race && raceInPlan && race.distanceKm >= 21 && longest < race.distanceKm * 0.6) {
-    notes.push(longest
-      ? `The longest run in this plan is ${fmtKm(longest)}, which is short for a ${fmtKm(race.distanceKm)} race. More weeks or more training days would let it grow.`
-      : `Your weeks are still short, so there are no long runs before this ${fmtKm(race.distanceKm)} race. More weeks would give them time to grow.`)
+  if (race && raceInPlan) {
+    const raceLongest = longestBefore(history, parseDay(race.date))
+    const jump = raceLongest ? race.distanceKm / raceLongest - 1 : 0
+    if (!raceLongest && race.distanceKm >= 10) {
+      notes.push(`Your weeks are still short, so there are no long runs before this ${fmtKm(race.distanceKm)} race. More weeks would give them time to grow.`)
+    } else if (jump > LIMITS.singleRun) {
+      const how = jump > 1 ? 'more than twice' : `${Math.round(jump * 100)}% longer than`
+      const risk = jump > 1 ? 'about 2.3 times' : jump > 0.3 ? 'about 1.5 times' : 'about 1.6 times'
+      notes.push(`${race.name} is ${fmtKm(race.distanceKm)}, ${how} your longest run in the ${LIMITS.singleRunDays} days before it (${fmtKm(raceLongest)}). ${EVIDENCE.singleRun} found runs that much past the recent longest came with ${risk} the risk of an overuse injury, so start the race steady.${longest && race.distanceKm >= 21 ? ' More weeks before the race would let the long runs grow further.' : ''}`)
+    }
+  }
+  if (settings.strength) {
+    notes.push(`Strength sessions follow ${EVIDENCE.strength}: heavy lifts, combined with jumps, made running more economical without changing VO₂ max. They go on training days without a long run, and never the day before a hard run or long run. The first ${STRENGTH_LEARN_WEEKS} weeks start light.`)
+    if (raceInPlan) notes.push('In the taper there is one lighter strength session a week, and none in the last days before the race. That part is a precaution, not from the studies.')
+    if (nWeeks < 10) notes.push(`In Eihara et al. 2022, programmes of 10 to 14 weeks did better than 6 to 8, so keep strength going after this ${nWeeks}-week plan ends.`)
+    if (fewerStrength) notes.push('Some weeks have fewer than 2 strength sessions, because no other training day was free of a long run and not the day before a hard run or long run.')
   }
   notes.push(...method.notes)
 
@@ -460,37 +748,59 @@ export function withPlan(planned: PlannedRun[], built: BuiltPlan | null, today: 
 export function checkPlan(built: BuiltPlan, settings: PlanSettings, method: TrainingMethod, ctx: PlanContext): string[] {
   const problems: string[] = []
   const { runs, summary } = built
+  const todayKey = dayKey(ctx.today)
   const race = summary.raceId ? ctx.races.find(r => r.id === summary.raceId) : undefined
   const days = new Set(settings.days)
   const byDate = [...runs].sort((a, b) => (a.date < b.date ? -1 : 1))
+  const history: Ran[] = [
+    ...ranFrom(ctx.runs),
+    ...manualAhead(ctx.planned, todayKey),
+    ...runs.filter(p => p.kind !== 'strength').map(p => ({ date: p.date, km: p.distanceKm })),
+  ]
 
   for (const p of byDate) {
-    if (!days.has(parseDay(p.date).getDay())) problems.push(`${p.date} isn't one of your training days.`)
-    if (p.date < dayKey(ctx.today) || p.date > summary.end) problems.push(`${p.date} is outside the plan.`)
+    const date = parseDay(p.date)
+    if (!days.has(date.getDay())) problems.push(`${p.date} isn't one of your training days.`)
+    if (p.date < todayKey || p.date > summary.end) problems.push(`${p.date} is outside the plan.`)
     if (race && p.date >= race.date) problems.push(`${p.date} is on or after the race.`)
-    if (race && isHard(p.kind) && daysBetween(parseDay(p.date), parseDay(race.date)) < LIMITS.hardBeforeRace) {
+    if (race && isHard(p.kind) && daysBetween(date, parseDay(race.date)) < LIMITS.hardBeforeRace) {
       problems.push(`The hard session on ${p.date} is too close to the race.`)
+    }
+    if (p.kind === 'strength') {
+      if (race && daysBetween(date, parseDay(race.date)) < LIMITS.strengthBeforeRace) problems.push(`The strength session on ${p.date} is too close to the race.`)
+      if (runs.some(r => r.date === p.date && r.kind === 'long')) problems.push(`The strength session on ${p.date} is on a long-run day.`)
+      continue
+    }
+    if (p.distanceKm > runCap(history, date) + 0.05) {
+      problems.push(`The run on ${p.date} is more than ${LIMITS.singleRun * 100}% longer than the longest run in the ${LIMITS.singleRunDays} days before it.`)
     }
   }
   const hard = byDate.filter(p => isHard(p.kind))
   hard.forEach((p, i) => {
     if (i && daysBetween(parseDay(hard[i - 1].date), parseDay(p.date)) <= 1) problems.push(`Hard sessions on ${hard[i - 1].date} and ${p.date} are back to back.`)
   })
+  const strength = byDate.filter(p => p.kind === 'strength')
+  strength.forEach((p, i) => {
+    if (i && daysBetween(parseDay(strength[i - 1].date), parseDay(p.date)) <= 1) problems.push(`Strength sessions on ${strength[i - 1].date} and ${p.date} are back to back.`)
+  })
 
-  let biggest = summary.baseKm
-  for (const wk of summary.weeks) {
+  // The first week may be above your average only by a long run within the single-run limit plus short runs.
+  const firstLimit = Math.max(summary.baseKm * (1 + LIMITS.growth), runCap(ranFrom(ctx.runs), addDays(ctx.today, 1)) + MIN_HARD_KM + MIN_EASY_KM)
+  let biggest = 0
+  summary.weeks.forEach((wk, i) => {
     const to = dayKey(addDays(parseDay(wk.start), 6))
-    if (wk.targetKm > biggest * (1 + LIMITS.growth) + 0.05) problems.push(`The week of ${wk.start} grows more than ${LIMITS.growth * 100}%.`)
-    if (wk.kind !== 'taper' && wk.kind !== 'race') biggest = Math.max(biggest, wk.targetKm)
+    if (i === 0 ? wk.targetKm > firstLimit + 0.05 : wk.targetKm > biggest * (1 + LIMITS.growth) + 0.05) {
+      problems.push(i === 0 ? 'The first week is bigger than your recent running allows.' : `The week of ${wk.start} grows more than ${LIMITS.growth * 100}%.`)
+    }
+    if (i === 0 || (wk.kind !== 'taper' && wk.kind !== 'race')) biggest = Math.max(biggest, wk.targetKm)
     const inWeek = runs.filter(p => p.date >= wk.start && p.date <= to)
     const total = sum(inWeek, p => p.distanceKm)
     if (wk.kind !== 'race' && total > wk.targetKm + 0.05) problems.push(`The week of ${wk.start} has more than its ${wk.targetKm} km.`)
-    const long = inWeek.find(p => p.kind === 'long')
-    if (long && long.distanceKm > wk.targetKm * LIMITS.longShare + 0.05) problems.push(`The long run on ${long.date} is over ${LIMITS.longShare * 100}% of its week.`)
     if (inWeek.filter(p => isHard(p.kind)).length > LIMITS.hardPerWeek) problems.push(`The week of ${wk.start} has more than ${LIMITS.hardPerWeek} hard sessions.`)
+    if (inWeek.filter(p => p.kind === 'strength').length > 2) problems.push(`The week of ${wk.start} has more than 2 strength sessions.`)
     // Warm-ups, cool-downs and jogs inside a hard session are easy running; only its workKm is hard.
     const easyKm = total - sum(inWeek.filter(p => isHard(p.kind)), p => p.workKm ?? p.distanceKm)
     if (total > 0 && easyKm / total < method.easyShare - 0.05) problems.push(`The week of ${wk.start} is only ${Math.round((easyKm / total) * 100)}% easy.`)
-  }
+  })
   return problems
 }

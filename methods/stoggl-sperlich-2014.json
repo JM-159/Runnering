@@ -1,0 +1,55 @@
+{
+  "id": "stoggl-sperlich-2014",
+  "name": "Polarized (Stöggl & Sperlich 2014)",
+  "summary": "Mostly easy running plus a little very hard interval work, with almost nothing in between. Over 9 weeks this polarized group improved VO₂ peak, time to exhaustion and peak speed more than groups that trained mostly at threshold, mostly with intervals, or with high volume.",
+  "source": {
+    "title": "Polarized training has greater impact on key endurance variables than threshold, high intensity, or high volume training",
+    "authors": "Stöggl T, Sperlich B",
+    "year": 2014
+  },
+  "easyShare": 0.8,
+  "hardPerWeek": { "easy": 1, "balanced": 1, "push": 2 },
+  "easy": {
+    "name": "Easy run",
+    "vdotPct": [0.62, 0.7],
+    "zone": 2,
+    "detail": "Relaxed and fully conversational. The study kept these runs below the first rise in blood lactate.",
+    "source": "Methods, Design"
+  },
+  "long": {
+    "name": "Long run",
+    "vdotPct": [0.62, 0.7],
+    "zone": 2,
+    "share": 0.28,
+    "maxKm": 32,
+    "detail": "Easy the whole way. The study added 6 to 8 flat-out 5-second sprints, at least 20 minutes apart; leave them out if fast running is new to you.",
+    "source": "Methods, Polarized training"
+  },
+  "hard": [
+    {
+      "kind": "intervals",
+      "name": "4 × 4 min intervals",
+      "vdotPct": [0.95, 1],
+      "zone": 5,
+      "share": 0.13,
+      "workShare": 0.3,
+      "detail": "About 20 minutes of easy warm-up, then 4 repeats of 4 minutes at the target pace with 3 minutes of easy jogging between, then an easy cool-down.",
+      "source": "Methods, High-intensity interval training"
+    }
+  ],
+  "build": {
+    "weeklyPct": 0.06,
+    "cutbackEvery": 3,
+    "cutbackPct": 0.5,
+    "source": "Methods, Design"
+  },
+  "taper": { "keep": [0.75, 0.55] },
+  "readiness": { "sleepBelow": 60, "restingHrAbove": 5 },
+  "notes": [
+    "The study followed 48 well-trained endurance athletes, 21 of them runners, for 9 weeks. They had a VO₂ peak of about 63 and trained 10 to 20 hours a week, so with less training behind you the gains may differ.",
+    "The study set its zones from a lactate test: easy below the first lactate rise, intervals above 90% of peak heart rate. The paces here are converted from those, so check them against your heart rate and effort.",
+    "Each 3-week block was 2 harder weeks and then a recovery week with about half the training, which is why every third week here is much lighter.",
+    "The study's harder weeks had 2 interval sessions among 6, so about two thirds of sessions were easy. Push gives you those 2; with only 3 or 4 runs a week, Balanced keeps 1 so most of your runs stay easy.",
+    "The study didn't build distance from block to block and had no taper. The gradual build-up and the taper here are the app's own."
+  ]
+}

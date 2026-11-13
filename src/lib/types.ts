@@ -94,10 +94,14 @@ export interface Race {
   resultSec: number | null
 }
 
+/** What can go on the calendar: a run, or a strength session from a training plan. */
+export type SessionKind = RunKind | 'strength'
+
 export interface PlannedRun {
   id: string
   date: string // YYYY-MM-DD
-  kind: RunKind
+  kind: SessionKind
+  /** 0 for a strength session. */
   distanceKm: number
   note: string
   /** Set on runs a training plan made. Rebuilding the plan replaces them from today on. */
@@ -109,6 +113,8 @@ export interface PlannedRun {
   zone?: number
   /** For a hard session, the km at the target pace; the rest is easy running around it. */
   workKm?: number
+  /** How hard it should feel on the 6–20 effort scale, lowest first. */
+  effort?: [number, number]
   /** Why the plan put this session here, with the method's source. */
   why?: string
 }
@@ -125,6 +131,8 @@ export interface PlanSettings {
   /** The race to build up to, or null for a set number of weeks. */
   raceId: string | null
   weeks: number
+  /** Two strength sessions a week. Missing in settings saved before it existed. */
+  strength?: boolean
 }
 
 export type WeekKind = 'build' | 'hold' | 'cutback' | 'taper' | 'race'
@@ -173,6 +181,8 @@ export const KIND_LABEL: Record<RunKind, string> = {
   race: 'Race',
   recovery: 'Recovery',
 }
+
+export const SESSION_LABEL: Record<SessionKind, string> = { ...KIND_LABEL, strength: 'Strength' }
 
 export const EFFORTS: { key: EffortKey; label: string; km: number }[] = [
   { key: '1k', label: '1 km', km: 1 },

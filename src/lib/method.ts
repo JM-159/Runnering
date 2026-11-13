@@ -36,7 +36,11 @@ export interface HardSession extends MethodSession {
 export const workShare = (s: HardSession) => s.workShare ?? 0.5
 
 export interface LongSession extends MethodSession {
-  /** Share of the week's distance. The plan never lets it go above 0.3. */
+  /**
+   * Share of the week's distance the long run aims for. The plan starts from the
+   * runner's own long runs and never makes one more than 10% longer than their
+   * longest run in the 30 days before it.
+   */
   share: number
   /** The longest it gets, in km. */
   maxKm: number
@@ -232,13 +236,17 @@ export const METHODS: TrainingMethod[] = [DEFAULT_METHOD, ...METHOD_FILES.flatMa
 
 export const findMethod = (id: string | undefined) => METHODS.find(m => m.id === id) ?? DEFAULT_METHOD
 
-/** "Seiler et al. 2010, p. 4" for a paper, or "the built-in method". */
+/** "Seiler" from "Seiler S", "Seiler, S." or "Stephen Seiler". */
+function surname(name: string): string {
+  const words = name.split(/\s+/)
+  const last = words[words.length - 1] ?? ''
+  return (words.length > 1 && /^[A-Z]\.?([A-Z]\.?)?$/.test(last) ? words[0] : last).replace(/,$/, '')
+}
+
+/** "Seiler et al. 2010, p. 4" or "Stöggl & Sperlich 2014" for a paper, or "the built-in method". */
 export function citation(method: TrainingMethod, page?: string): string {
   if (!method.source) return 'the built-in method'
   const names = method.source.authors.split(/;|,(?!\s*[A-Z]\.?\s*(?:,|;|$))| and | & /).map(s => s.trim()).filter(Boolean)
-  const words = (names[0] ?? '').split(/\s+/)
-  // "Seiler S" or "Seiler, S." put the surname first; "Stephen Seiler" puts it last.
-  const last = words[words.length - 1] ?? ''
-  const surname = words.length > 1 && /^[A-Z]\.?([A-Z]\.?)?$/.test(last) ? words[0] : last
-  return `${surname.replace(/,$/, '')}${names.length > 1 ? ' et al.' : ''} ${method.source.year}${page ? `, ${page}` : ''}`
+  const who = names.length === 2 ? `${surname(names[0])} & ${surname(names[1])}` : `${surname(names[0] ?? '')}${names.length > 2 ? ' et al.' : ''}`
+  return `${who} ${method.source.year}${page ? `, ${page}` : ''}`
 }
