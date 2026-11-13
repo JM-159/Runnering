@@ -1,10 +1,14 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Calendar, Check, Clock, Flag, MapPin, Pencil, Plus, Trash2 } from 'lucide-react'
 import { dayKey, daysBetween, fmtClock, fmtDate, fmtDist, fmtDuration, fmtPace, parseDay, parseDuration, unit, weeksApart } from '../lib/format'
 import { records } from '../lib/stats'
 import { uid, useStore } from '../lib/store'
 import { EFFORTS, RACE_DISTANCES, distanceName, type Race } from '../lib/types'
 import { Field, Modal, Seg } from '../components/ui'
+
+/** A season label is at most this wide (its CSS max-width), plus a little room between two. */
+const LABEL_W = 200
+const LABEL_GAP = 12
 
 const PRIORITY = {
   A: { color: 'var(--pink)', name: 'Goal race', note: 'Peak for this one' },
@@ -16,6 +20,16 @@ export default function Races() {
   const { today, races, runs, saveRace, removeRace } = useStore()
   const [editing, setEditing] = useState<Race | 'new' | null>(null)
   const [finishing, setFinishing] = useState<Race | null>(null)
+  // The season line's width in pixels, to tell whether two race names would collide.
+  const seasonRef = useRef<HTMLDivElement>(null)
+  const [seasonW, setSeasonW] = useState(800)
+  useEffect(() => {
+    const el = seasonRef.current
+    if (!el) return
+    const ro = new ResizeObserver(([entry]) => setSeasonW(entry.contentRect.width))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [races.length])
 
   const todayKey = dayKey(today)
   const sorted = [...races].sort((a, b) => (a.date < b.date ? -1 : 1))
@@ -41,12 +55,24 @@ export default function Races() {
   const to = lastDay > today ? lastDay : today
   const span = Math.max(1, daysBetween(from, to))
   const at = (d: Date) => (daysBetween(from, d) / span) * 100
-  // Races close together would print their names on top of each other, so
-  // every second one of a tight pair drops to a lower row.
+  // Races close together would print their names on top of each other, so a name that
+  // would touch the one before it on the top row drops to a lower row. The space each name
+  // takes is worked out in pixels: names near the ends line up with their node, the rest
+  // are centred on it.
+  const labelSpan = (pct: number): [number, number] => {
+    const x = (pct / 100) * seasonW
+    if (pct < 12) return [x - 15, x - 15 + LABEL_W]
+    if (pct > 88) return [x + 15 - LABEL_W, x + 15]
+    return [x - LABEL_W / 2, x + LABEL_W / 2]
+  }
   const low = new Set<string>()
-  line.forEach((r, i) => {
-    if (i > 0 && at(parseDay(r.date)) - at(parseDay(line[i - 1].date)) < 16 && !low.has(line[i - 1].id)) low.add(r.id)
-  })
+  let topEnd = -Infinity
+  let lowEnd = -Infinity
+  for (const r of line) {
+    const [a, b] = labelSpan(at(parseDay(r.date)))
+    if (a >= topEnd + LABEL_GAP || (a < lowEnd + LABEL_GAP && topEnd <= lowEnd)) topEnd = b
+    else { low.add(r.id); lowEnd = b }
+  }
 
   return (
     <>
@@ -76,7 +102,7 @@ export default function Races() {
               </div>
             </div>
             <div className="season-wrap">
-              <div className="season" style={low.size ? { height: 142 } : undefined}>
+              <div className="season" ref={seasonRef} style={low.size ? { height: 142 } : undefined}>
                 <div className="season-line" />
                 {line.slice(1).map((r, i) => (
                   <span key={r.id} className="season-label muted" style={{ left: `${(at(parseDay(line[i].date)) + at(parseDay(r.date))) / 2}%`, top: -36 }}>

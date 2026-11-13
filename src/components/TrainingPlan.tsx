@@ -111,10 +111,13 @@ export default function TrainingPlan() {
   if (!plan) {
     return (
       <section className="card plan">
-        <h2 className="card-title"><span className="dot" style={{ ['--c' as string]: 'var(--violet)' }} />Training plan</h2>
+        <div className="row">
+          <span className="card-icon"><CalendarRange size={16} aria-hidden="true" /></span>
+          <h2 className="card-title">Training plan</h2>
+        </div>
         <p className="plan-sub">A week-by-week plan around the days you can run, built from your pace, heart rate, sleep and VO₂ max.</p>
         <div className="plan-actions row wrap">
-          <button className="btn" onClick={() => setSetup(true)}><CalendarRange size={17} />Set up a plan</button>
+          <button className="btn primary" onClick={() => setSetup(true)}><CalendarRange size={17} />Set up a plan</button>
         </div>
         {status && <p className="plan-status" role="status">{status}</p>}
         {dialog}
@@ -124,44 +127,28 @@ export default function TrainingPlan() {
 
   const weekIdx = plan.weeks.findIndex(w => w.start <= todayKey && todayKey <= dayKey(addDays(parseDay(w.start), 6)))
   const week = weekIdx >= 0 ? plan.weeks[weekIdx] : null
-  const weekEnd = week ? dayKey(addDays(parseDay(week.start), 6)) : ''
-  const doneKm = week ? sum(runs.filter(r => r.start.slice(0, 10) >= week.start && r.start.slice(0, 10) <= weekEnd), r => r.distanceKm) : 0
-  const pct = week && week.targetKm > 0 ? Math.min(100, (doneKm / week.targetKm) * 100) : 0
-  const ranToday = runs.some(r => r.start.startsWith(todayKey))
-  const next = planned
-    .filter(p => p.planId === plan.id && (p.date > todayKey || (p.date === todayKey && !ranToday)))
-    .sort((a, b) => (a.date < b.date ? -1 : 1))[0]
   const finished = todayKey > plan.end
 
+  // This week's distance and the next run have their own cards at the top of the dashboard.
   return (
     <section className="card plan">
       <div className="between">
-        <h2 className="card-title"><span className="dot" style={{ ['--c' as string]: 'var(--violet)' }} />Training plan</h2>
-        <button className="link" onClick={() => setSetup(true)}>Change plan</button>
+        <div className="row">
+          <span className="card-icon"><CalendarRange size={16} aria-hidden="true" /></span>
+          <h2 className="card-title">Training plan</h2>
+        </div>
+        <button className="btn small" onClick={() => setSetup(true)}>Change plan</button>
       </div>
       <p className="plan-sub">
         {plan.methodName}{plan.raceName ? `, building to ${plan.raceName}` : ''}
         {plan.onTheWay?.length ? `, with ${andList(plan.onTheWay.map(r => r.name))} on the way` : ''}
+        {!finished && week ? `. Week ${weekIdx + 1} of ${plan.weeks.length}: ${WEEK_LABEL[week.kind].toLowerCase()}.` : ''}
       </p>
 
-      {finished ? (
+      {finished && (
         <div className="plan-week">
           <b>This plan ended on {fmtDate(parseDay(plan.end), 'long')}.</b>
           <p className="soft">Set up a new one to keep going.</p>
-        </div>
-      ) : week && (
-        <div className="plan-week">
-          <div className="between"><b>Week {weekIdx + 1} of {plan.weeks.length}</b><span className="muted">{WEEK_LABEL[week.kind]}</span></div>
-          <div className="big num">{fmtDist(doneKm, 1)}<small>of {fmtDist(week.targetKm, 1)} {unit()} done this week</small></div>
-          <div className="plan-bar" role="img" aria-label={`${Math.round(pct)}% of this week's distance done`}><i style={{ width: `${pct}%` }} /></div>
-        </div>
-      )}
-
-      {next && (
-        <div className="plan-next">
-          <b>Next: {whenText(next.date, today)}, {sessionTitle(next)}</b>
-          {targetsText(next, profile) && <span className="soft num">{targetsText(next, profile)}</span>}
-          {next.note && <span className="muted">{next.note}</span>}
         </div>
       )}
 
@@ -235,7 +222,7 @@ function PlanChecks({ planId, methodId, onStatus }: { planId: string; methodId: 
     <>
       {fatigue && !setAside.has(fatigue.key) && <div className="plan-check">{box(fatigue)}</div>}
       {last && session && (
-        <div className="plan-check">
+        <div className="plan-check last lime">
           <div className="between wrap">
             <b>Last session</b>
             <span className="muted">{whenDone(last.planned.date, today)}</span>

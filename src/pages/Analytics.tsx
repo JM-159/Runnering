@@ -102,11 +102,11 @@ export default function Analytics({ tab = 'overview' }: { tab?: string }) {
 
             <section className="card">
               <div className="between wrap">
-                <h2 className="card-title"><span className="dot" style={{ ['--c' as string]: 'var(--pink)' }} />VDOT by distance</h2>
+                <h2 className="card-title"><span className="dot" style={{ ['--c' as string]: 'var(--ink)' }} />VDOT by distance</h2>
                 <div className="keys">
-                  <span><i style={{ ['--c' as string]: 'var(--pink)' }} />Peak</span>
+                  <span><i style={{ ['--c' as string]: 'var(--ink)' }} />Peak</span>
                   <span><i style={{ ['--c' as string]: 'var(--amber)' }} />Under potential</span>
-                  <span><i style={{ ['--c' as string]: '#4a4590' }} />Close to peak</span>
+                  <span><i style={{ ['--c' as string]: 'var(--z1)' }} />Close to peak</span>
                 </div>
               </div>
               <div style={{ marginTop: 14 }}>
@@ -118,7 +118,7 @@ export default function Analytics({ tab = 'overview' }: { tab?: string }) {
                       <div className={`vd-track${e.key === fit.key ? ' peak' : v < fit.vdot * 0.92 ? ' lag' : ''}`} style={{ ['--peak' as string]: '80%' }}>
                         <i style={{ width: `${Math.min(100, (v / fit.vdot) * 80)}%` }} />
                       </div>
-                      <b className="num" style={e.key === fit.key ? { color: 'var(--pink)' } : v < fit.vdot * 0.92 ? { color: 'var(--amber)' } : undefined}>{v.toFixed(1)}</b>
+                      <b className="num" style={e.key === fit.key ? { color: 'var(--ink)' } : v < fit.vdot * 0.92 ? { color: 'var(--amber)' } : undefined}>{v.toFixed(1)}</b>
                     </div>
                   )
                 })}
