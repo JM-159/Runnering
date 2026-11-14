@@ -1,5 +1,5 @@
-import { addDays, fmtDate } from './format'
-import type { EffortKey, Profile, Run } from './types'
+import { addDays, fmtDate, parseDay } from './format'
+import type { EffortKey, Profile, Race, Run } from './types'
 import { EFFORTS } from './types'
 import { vdot } from './vdot'
 
@@ -52,6 +52,63 @@ export function fitness(recs: Partial<Record<EffortKey, RecordEntry>>) {
     if (rec && (!top || rec.vdot > top.vdot)) top = { key: e.key, label: e.label, vdot: rec.vdot }
   }
   return top
+}
+
+/** The distances shown as personal bests on Run history. The mile stays on Analytics. */
+export const PB_KEYS: EffortKey[] = ['1k', '5k', '10k', 'half', 'full']
+
+/** One time over a distance: a watch split inside a run, or an official race result. */
+export type BestEntry = { sec: number; date: Date; run?: Run; race?: Race }
+
+export type PersonalBest = {
+  key: EffortKey
+  label: string
+  km: number
+  /** Every watch split that beat the one before it, oldest first; the last is the watch best. */
+  watch: BestEntry[]
+  /** The same for official race results at this distance. */
+  official: BestEntry[]
+  /** The official best when there is one, otherwise the watch best. */
+  best: BestEntry | null
+  /** The best before `best`, of the same kind: race against race, watch against watch. */
+  previous: BestEntry | null
+  source: 'race' | 'watch' | null
+}
+
+/** Keeps each time that beat every time before it, oldest first. */
+function progression(entries: BestEntry[]): BestEntry[] {
+  const out: BestEntry[] = []
+  for (const e of [...entries].sort((a, b) => a.date.getTime() - b.date.getTime())) {
+    if (!out.length || e.sec < out[out.length - 1].sec) out.push(e)
+  }
+  return out
+}
+
+/**
+ * Personal bests over the PB_KEYS distances. The watch best is the fastest stretch of
+ * any run. A completed race within 1% of a distance (21 or 21.1 km for a half) counts
+ * with its official finish time, which then stands as the best for that distance.
+ */
+export function personalBests(runs: Run[], races: Race[]): PersonalBest[] {
+  const byId = new Map(runs.map(r => [r.id, r]))
+  return PB_KEYS.map(key => {
+    const e = EFFORTS.find(x => x.key === key)!
+    const watch = progression(runs.filter(r => r.efforts[key]).map(r => ({ sec: r.efforts[key]!, date: runDate(r), run: r })))
+    const official = progression(
+      races
+        .filter(r => r.status === 'completed' && r.resultSec && Math.abs(r.distanceKm - e.km) <= e.km * 0.01)
+        .map(r => ({ sec: r.resultSec!, date: parseDay(r.date), race: r, run: r.runId ? byId.get(r.runId) : undefined })),
+    )
+    const line = official.length ? official : watch
+    return {
+      ...e,
+      watch,
+      official,
+      best: line[line.length - 1] ?? null,
+      previous: line[line.length - 2] ?? null,
+      source: official.length ? 'race' : watch.length ? 'watch' : null,
+    }
+  })
 }
 
 export const ZONE_NAMES = ['Warm up', 'Easy', 'Aerobic', 'Threshold', 'Maximum']

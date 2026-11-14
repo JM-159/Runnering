@@ -1,32 +1,39 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Calendar, ChevronDown, ChevronLeft, ChevronRight, MapPin, Plus, Search, Thermometer, Trash2, Trophy } from 'lucide-react'
-import { fmtDate, fmtDist, fmtDistInt, fmtDuration, fmtPace, unit } from '../lib/format'
-import { ZONE_NAMES, avg, lastDays, monthBuckets, notNull, paceOf, records, runDate, sum, totalPace } from '../lib/stats'
+import { fmtDate, fmtDist, fmtDistInt, fmtDuration, fmtPace, fmtSpan, unit } from '../lib/format'
+import { ZONE_NAMES, avg, fitness, lastDays, monthBuckets, notNull, paceOf, personalBests, records, runDate, sum, totalPace, type PersonalBest } from '../lib/stats'
 import { useStore } from '../lib/store'
-import { EFFECT_LABEL, EFFORTS, KIND_LABEL, type Run } from '../lib/types'
+import { EFFECT_LABEL, KIND_LABEL, type Run } from '../lib/types'
+import { equivalentTime } from '../lib/vdot'
 import { AddRunModal, KIND_COLOR, SyncButton, SyncStatus, ZoneBar } from '../components/ui'
 
 type Filter = 'all' | 'outdoor' | 'treadmill' | 'long' | 'races'
 type Sort = 'newest' | 'oldest' | 'longest' | 'fastest'
 
 export default function Runs({ selectedId }: { selectedId?: string }) {
-  const { today, runs, removeRun } = useStore()
+  const { today, runs, races, removeRun } = useStore()
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
   const [sort, setSort] = useState<Sort>('newest')
   const [closed, setClosed] = useState<string[]>([])
   const [adding, setAdding] = useState(false)
+  // A run picked from the personal bests, to bring into view once it is selected.
+  const [jump, setJump] = useState<string | null>(null)
 
-  // Which runs hold a personal record, and over which distances.
+  const bests = useMemo(() => personalBests(runs, races), [runs, races])
+  const fit = useMemo(() => fitness(records(runs)), [runs])
+
+  // Which runs hold a personal best, and over which distances: the same bests as the tiles.
   const prs = useMemo(() => {
-    const recs = records(runs)
     const map = new Map<string, string[]>()
-    for (const e of EFFORTS) {
-      const rec = recs[e.key]
-      if (rec) map.set(rec.run.id, [...(map.get(rec.run.id) ?? []), e.label])
+    const mark = (run: Run | undefined, label: string) => { if (run) map.set(run.id, [...(map.get(run.id) ?? []), label]) }
+    for (const b of bests) {
+      mark(b.best?.run, b.label)
+      const watch = b.watch[b.watch.length - 1]
+      if (b.source === 'race' && watch && watch.run !== b.best?.run) mark(watch.run, `${b.label} by watch`)
     }
     return map
-  }, [runs])
+  }, [bests])
   const longestId = useMemo(() => runs.reduce<Run | null>((m, r) => (!m || r.distanceKm > m.distanceKm ? r : m), null)?.id, [runs])
 
   const tests: Record<Filter, (r: Run) => boolean> = {
@@ -61,6 +68,21 @@ export default function Runs({ selectedId }: { selectedId?: string }) {
   const selected = shown.find(r => r.id === selectedId) ?? shown[0]
   const index = selected ? shown.indexOf(selected) : -1
   const select = (r?: Run) => { if (r) window.location.hash = `#/runs/${r.id}` }
+
+  // A best's run may be hidden by the search or a filter, so clear them; the link itself selects it.
+  const openBest = (run?: Run) => {
+    if (!run) return
+    setFilter('all')
+    setQuery('')
+    setJump(run.id)
+  }
+  useEffect(() => {
+    if (!jump || selected?.id !== jump) return
+    setJump(null)
+    const smooth = !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    document.querySelector('.run-row.sel')?.scrollIntoView({ block: 'nearest' })
+    document.getElementById('run-detail')?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' })
+  }, [jump, selected?.id])
 
   // ---- year summary ----
   const year = String(today.getFullYear())
@@ -103,6 +125,8 @@ export default function Runs({ selectedId }: { selectedId?: string }) {
           ))}
         </div>
       </section>
+
+      {runs.length > 0 && <PersonalBests bests={bests} fit={fit} onOpen={openBest} />}
 
       <div className="toolbar">
         <label className="search">
@@ -188,6 +212,71 @@ export default function Runs({ selectedId }: { selectedId?: string }) {
   )
 }
 
+type Fitness = ReturnType<typeof fitness>
+
+function PersonalBests({ bests, fit, onOpen }: { bests: PersonalBest[]; fit: Fitness; onOpen: (run?: Run) => void }) {
+  return (
+    <section className="card pbs" aria-labelledby="pbs-title">
+      <div className="between wrap">
+        <h2 className="card-title" id="pbs-title"><span className="dot" style={{ ['--c' as string]: 'var(--amber)' }} />Personal bests</h2>
+        <span className="pbs-note">Your fastest stretch in any run. Races count with their official time.</span>
+      </div>
+      <div className="pb-grid">
+        {bests.map(pb => <BestTile key={pb.key} pb={pb} fit={fit} onOpen={onOpen} />)}
+      </div>
+    </section>
+  )
+}
+
+function BestTile({ pb, fit, onOpen }: { pb: PersonalBest; fit: Fitness; onOpen: (run?: Run) => void }) {
+  const best = pb.best
+  if (!best) {
+    return (
+      <div className="pb none">
+        <div className="pb-main">
+          <span className="label">{pb.label}</span>
+          <b className="pb-time num">–</b>
+          <span className="pb-sub">Not run yet</span>
+        </div>
+      </div>
+    )
+  }
+  const run = best.run
+  const watch = pb.source === 'race' ? pb.watch[pb.watch.length - 1] : undefined
+  const prev = pb.previous
+  const name = best.race?.name ?? run?.name
+  return (
+    <div className="pb">
+      <a
+        className="pb-main"
+        href={run ? `#/runs/${run.id}` : '#/races'}
+        onClick={() => onOpen(run)}
+        aria-label={`${pb.label} best: ${fmtDuration(best.sec)}, ${name}, ${fmtDate(best.date, 'date')}. ${run ? 'Open the run' : 'Open races'}`}
+      >
+        <span className="label">{pb.label}</span>
+        <b className="pb-time num">{fmtDuration(best.sec)}</b>
+        <span className="pb-sub num">{fmtPace(best.sec / pb.km)}/{unit()}, {fmtDate(best.date)}</span>
+        <span className="pb-run">
+          <span className="truncate">{name}</span>
+          {run?.surface === 'treadmill' && <span className="tag">Treadmill</span>}
+        </span>
+      </a>
+      {pb.source === 'race' && (
+        <p className="pb-watch">
+          <span>Official time</span>
+          {watch?.run && watch.sec !== best.sec && <a className="link" href={`#/runs/${watch.run.id}`} onClick={() => onOpen(watch.run)}>Watch best {fmtDuration(watch.sec)}, {fmtDate(watch.date)}</a>}
+        </p>
+      )}
+      <div className="pb-foot">
+        {prev
+          ? <p className="pb-gain" title={`Previous best, ${fmtDate(prev.date, 'date')}`}>{fmtSpan(prev.sec - best.sec)} faster than <span className="num">{fmtDuration(prev.sec)}</span></p>
+          : <p>First {pb.source === 'race' ? 'race' : 'run'} at this distance</p>}
+        {fit && <p>{fit.key === pb.key ? <>Sets your fitness: <span className="nowrap">VDOT {fit.vdot.toFixed(1)}</span></> : <>Fitness predicts <span className="num">{fmtDuration(equivalentTime(fit.vdot, pb.km))}</span></>}</p>}
+      </div>
+    </div>
+  )
+}
+
 function Detail({ run, prLabels, onPrev, onNext, onDelete }: { run: Run; prLabels?: string[]; onPrev?: () => void; onNext?: () => void; onDelete: () => void }) {
   const { runs } = useStore()
   const d = runDate(run)
@@ -205,7 +294,7 @@ function Detail({ run, prLabels, onPrev, onNext, onDelete }: { run: Run; prLabel
   ].filter(x => x.value != null)
 
   return (
-    <article className="card detail">
+    <article className="card detail" id="run-detail">
       <div className="detail-head">
         <div className="grow">
           <h2>{run.name}</h2>

@@ -92,6 +92,8 @@ export interface Race {
   priority: 'A' | 'B' | 'C'
   status: 'upcoming' | 'completed'
   resultSec: number | null
+  /** The synced run of this race, when Garmin linked one. */
+  runId?: string | null
 }
 
 /** What can go on the calendar: a run, or a strength session from a training plan. */
