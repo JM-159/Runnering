@@ -1,4 +1,5 @@
 import { BarChart3, Flag, Home, List, RefreshCw, User } from 'lucide-react'
+import { StridingR } from './components/Logo'
 import { StoreProvider } from './lib/provider'
 import { useRoute, useStore } from './lib/store'
 import Dashboard from './pages/Dashboard'
@@ -46,22 +47,6 @@ function Shell() {
           : <Dashboard />}
       </main>
     </div>
-  )
-}
-
-/**
- * Runnering's mark, the striding R: the R's stem kicks back like a trailing leg and its
- * leg strides forward. One colour; at this size the speed marks and ground line are left out.
- */
-function StridingR({ size, color = '#fff' }: { size: number; color?: string }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 200 200" aria-hidden="true">
-      <g transform="translate(100 100) scale(0.82) translate(-80 -94)" fill="none" stroke={color} strokeWidth="20" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M66 38 L64 116 L48 142 L28 136" />
-        <path d="M66 40 C104 32 132 46 130 70 C128 92 100 100 68 96" />
-        <path d="M84 98 L114 120 L110 152 L130 154" />
-      </g>
-    </svg>
   )
 }
 

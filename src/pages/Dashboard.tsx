@@ -7,6 +7,7 @@ import { KIND_LABEL, SESSION_LABEL, distanceName, type PlannedRun, type Race, ty
 import { effortWord } from '../lib/plan'
 import { AddRunModal, Field, KIND_COLOR, KINDS, Modal, SyncButton, SyncStatus } from '../components/ui'
 import HealthCharts from '../components/HealthCharts'
+import { Wordmark } from '../components/Logo'
 import TrainingPlan, { ReadinessNotice, SingleRunNotice } from '../components/TrainingPlan'
 
 const km = (n: number, dp = 1) => `${fmtDist(n, dp)} ${unit()}`
@@ -67,6 +68,7 @@ export default function Dashboard() {
     <>
       <header className="page-head">
         <div>
+          <Wordmark width={208} className="head-logo" />
           <h1 className="page-title">{greeting}, {firstName}</h1>
           <p className="page-sub">{subtitle}</p>
         </div>
