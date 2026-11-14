@@ -3,7 +3,7 @@
 // means editing data code never swaps the context out from under the pages.
 
 import { createContext, useContext, useEffect, useState } from 'react'
-import type { CheckIn, DayHealth, GarminData, PlanSettings, PlanSummary, PlannedRun, Profile, Race, Run } from './types'
+import type { CheckIn, DayHealth, GarminData, PlanSettings, PlanSummary, PlannedRun, Profile, Race, RaceStrategy, Run } from './types'
 
 /** The user's own edits: saved on the dev server for every browser on this PC, and in this browser's localStorage. */
 export interface Saved {
@@ -33,6 +33,8 @@ export interface Saved {
   checkDismissed?: string[]
   /** How the runner felt after a run, when they chose to log it, by run id. */
   checkIns?: Record<string, CheckIn>
+  /** Race-day strategies: course, pacing and gels, by race id. */
+  strategies?: Record<string, RaceStrategy>
 }
 
 export type HealthRange = 30 | 90 | 365

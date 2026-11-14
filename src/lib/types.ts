@@ -105,6 +105,50 @@ export interface Race {
   runId?: string | null
 }
 
+/** A race course from a GPX file, as distance along the course and height, every 50 m. */
+export interface CoursePoint {
+  /** Distance along the course in km, scaled to the race distance. */
+  km: number
+  /** Height in metres, smoothed. */
+  ele: number
+}
+
+export interface Course {
+  fileName: string
+  /** The name inside the file, if it has one. */
+  name: string
+  /** How long the file's track measures, before it is scaled to the race distance. */
+  measuredKm: number
+  points: CoursePoint[]
+  /** Total climb and descent in metres, from the smoothed heights. */
+  gainM: number
+  lossM: number
+  /** False when the file has no heights, so the course counts as flat. */
+  hasElevation: boolean
+  /** The file's waypoints near the course, as suggested water stations. */
+  waypoints: { km: number; name: string }[]
+}
+
+/**
+ * How to share a target time over a course: the same effort on hills (Minetti et al. 2002), a
+ * steady start, a negative split, or the same pace every kilometre.
+ */
+export type PacingScheme = 'effort' | 'steady' | 'negative' | 'even'
+
+/** A race-day strategy: the course, target time, pacing and where the water stations are. */
+export interface RaceStrategy {
+  course?: Course | null
+  /** The finish time to plan for; when unset, the race's goal or its realistic time. */
+  targetSec?: number | null
+  scheme: PacingScheme
+  /** Water stations, in km from the start. */
+  stations: number[]
+  /** Carbohydrate in one gel, in grams. */
+  gelCarbs: number
+  /** Carbohydrate to aim for an hour; when unset, a default from the race's length. */
+  carbsPerHour?: number | null
+}
+
 /** What can go on the calendar: a run, or a strength session from a training plan. */
 export type SessionKind = RunKind | 'strength'
 

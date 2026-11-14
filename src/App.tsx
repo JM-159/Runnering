@@ -6,6 +6,7 @@ import Dashboard from './pages/Dashboard'
 import Runs from './pages/Runs'
 import Analytics from './pages/Analytics'
 import Races from './pages/Races'
+import Strategy from './pages/Strategy'
 import Profile from './pages/Profile'
 
 const NAV = [
@@ -42,7 +43,7 @@ function Shell() {
         {source === 'loading' ? null // a moment, so sample data doesn't flash before Garmin data
           : page === 'runs' ? <Runs selectedId={arg} />
           : page === 'analytics' ? <Analytics tab={arg} />
-          : page === 'races' ? <Races />
+          : page === 'races' ? (arg ? <Strategy raceId={arg} /> : <Races />)
           : page === 'profile' ? <Profile />
           : <Dashboard />}
       </main>
