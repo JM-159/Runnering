@@ -9,7 +9,7 @@ import { fmtClock, fmtDate, fmtDist, fmtDuration, fmtPace, fmtSpan, parseDay, pa
 import { raceReadiness, rangeText } from '../lib/readiness'
 import {
   BLOCK_KM, FIRST_GEL_SEC, LAST_GEL_GAP_SEC, MIN_GEL_GAP_SEC, NEAR_STATION_SEC, NEGATIVE_SPLIT, SCHEMES, STEADY_START, STRATEGY_SOURCES,
-  blocks, defaultCarbsPerHour, gelPlan, paceSteps, parseStations, stationsEvery, steadyKm,
+  blocks, defaultCarbsPerHour, gelPlan, paceSteps, parseStations, stationsEvery, stationsIn, steadyKm, type Stops,
 } from '../lib/strategy'
 import { useStore } from '../lib/store'
 import { distanceName, type Course, type PacingScheme, type Race, type RaceStrategy } from '../lib/types'
@@ -23,6 +23,11 @@ const PRACTISED_CARBS = 90
 /** "km 7.5", with as few decimals as it needs. */
 const kmText = (km: number) => `km ${Number(km.toFixed(2))}`
 const listKm = (kms: number[]) => kms.map(k => Number(k.toFixed(2))).join(', ')
+/** A race's official distance: "21 km" and "42 km" entries mean the half and full marathon. */
+const officialKm = (km: number) => (Math.abs(km - 21.0975) < 0.15 ? 21.0975 : Math.abs(km - 42.195) < 0.3 ? 42.195 : km)
+/** Walking time at each station to choose from, in seconds. */
+const STOP_CHOICES = [0, 10, 15, 30]
+
 /** Time into the race to the minute, as h:mm: "0:28", "1:23". */
 const clock = (sec: number) => {
   const m = Math.round(sec / 60)
@@ -72,11 +77,26 @@ function RaceStrategyView({ race }: { race: Race }) {
   const targetFrom = st.targetSec ? 'yours' : race.goalSec ? 'goal' : ready ? 'realistic' : null
   const perHour = st.carbsPerHour ?? (targetSec ? defaultCarbsPerHour(targetSec) : 45)
 
+  const stopSec = st.stopSec ?? 0
   const result = useMemo(() => {
     if (!targetSec) return null
-    const steps = paceSteps(race.distanceKm, targetSec, st.scheme, st.course)
-    return { blocks: blocks(steps, race.distanceKm, st.course), gels: gelPlan(steps, st.stations, st.gelCarbs, perHour) }
-  }, [race.distanceKm, targetSec, st.scheme, st.course, st.stations, st.gelCarbs, perHour])
+    // Walking to drink at each station comes out of the target; the rest is running time.
+    const stops = { at: stationsIn(st.stations, race.distanceKm), sec: stopSec }
+    const runSec = targetSec - stops.sec * stops.at.length
+    if (runSec <= targetSec / 2) return null
+    const steps = paceSteps(race.distanceKm, runSec, st.scheme, st.course)
+    return { blocks: blocks(steps, race.distanceKm, st.course, stops), gels: gelPlan(steps, st.stations, st.gelCarbs, perHour, stopSec), stops }
+  }, [race.distanceKm, targetSec, st.scheme, st.course, st.stations, st.gelCarbs, perHour, stopSec])
+
+  // How long your watch read in your finished races, against their official distance.
+  const watchLong = useMemo(() => {
+    const ratios = races
+      .filter(r => r.status === 'completed' && r.runId && r.distanceKm >= 5)
+      .map(r => { const run = runs.find(x => x.id === r.runId); return run ? run.distanceKm / officialKm(r.distanceKm) : null })
+      .filter((x): x is number => x != null && x > 0.97 && x < 1.06)
+      .sort((a, b) => a - b)
+    return ratios.length ? { ratio: ratios[ratios.length >> 1], races: ratios.length } : null
+  }, [races, runs])
 
   const d = parseDay(race.date)
   return (
@@ -102,7 +122,7 @@ function RaceStrategyView({ race }: { race: Race }) {
       </div>
 
       {result && targetSec ? (
-        <ResultCard race={race} st={st} targetSec={targetSec} perHour={perHour} result={result} weightKg={profile.weightKg} />
+        <ResultCard race={race} st={st} targetSec={targetSec} perHour={perHour} result={result} weightKg={profile.weightKg} watchLong={watchLong} />
       ) : (
         <div className="card empty" style={{ marginTop: 22 }}>
           <strong>Set a target time</strong>
@@ -318,6 +338,16 @@ function SettingsCard({ race, st, set, targetSec, targetFrom, ready, perHour }: 
         )}
       </div>
 
+      <Seg<number>
+        label="At each station"
+        value={STOP_CHOICES.includes(st.stopSec ?? 0) ? st.stopSec ?? 0 : 0}
+        options={STOP_CHOICES.map(s => ({ value: s, label: s ? `Walk ${s} s` : 'Run through' }))}
+        onChange={stopSec => set({ stopSec })}
+        hint={(st.stopSec ?? 0) > 0
+          ? `Walking ${st.stopSec} seconds to drink at each station is built into the splits, so you run a little faster between stations.`
+          : 'Grab a cup and keep running. A few seconds of walking makes it easier to drink in the heat.'}
+      />
+
       <div className="strategy-two">
         <Field label="Carbohydrate per gel" unit="g">
           <input className="input num" inputMode="numeric" value={st.gelCarbs} onChange={e => { const n = Number(e.target.value); if (Number.isFinite(n) && n >= 0 && n <= 100) set({ gelCarbs: n }) }} />
@@ -336,24 +366,34 @@ function SettingsCard({ race, st, set, targetSec, targetFrom, ready, perHour }: 
 
 // ---- the result -------------------------------------------------------------------------
 
-function ResultCard({ race, st, targetSec, perHour, result, weightKg }: {
+function ResultCard({ race, st, targetSec, perHour, result, weightKg, watchLong }: {
   race: Race; st: RaceStrategy; targetSec: number; perHour: number; weightKg: number
-  result: { blocks: ReturnType<typeof blocks>; gels: ReturnType<typeof gelPlan> }
+  result: { blocks: ReturnType<typeof blocks>; gels: ReturnType<typeof gelPlan>; stops: Stops }
+  watchLong: { ratio: number; races: number } | null
 }) {
-  const { blocks: rows, gels: plan } = result
+  const { blocks: rows, gels: plan, stops } = result
   const hilly = !!st.course?.hasElevation
   const dryKg = weightKg > 0 ? (weightKg * 0.02).toFixed(1) : null
   const late = plan.gels.filter(g => Math.abs(g.sec - g.dueSec) > NEAR_STATION_SEC)
+  const stopped = stops.sec * stops.at.length
+  const runPace = (targetSec - stopped) / race.distanceKm
+  const long = watchLong && watchLong.ratio > 1.005 ? watchLong : null
   return (
     <section className="card strategy-result" aria-labelledby="result-title" style={{ marginTop: 22 }}>
       <div className="between wrap">
         <h2 id="result-title" className="card-title">Pace for each {BLOCK_KM} km</h2>
         <span className="muted num">Finish {fmtDuration(targetSec)}, {fmtPace(targetSec / race.distanceKm)} /{unit()} on average</span>
       </div>
+      {(stopped > 0 || long) && (
+        <p className="soft strategy-small" style={{ marginTop: 10 }}>
+          {stopped > 0 && `With ${stops.sec} seconds of walking at each of the ${stops.at.length} stations (${fmtSpan(stopped)} in all), run at about ${fmtPace(runPace)} /${unit()} between them. Splits and elapsed times include the walking. `}
+          {long && `In your last ${watchLong!.races === 1 ? 'race' : `${watchLong!.races} races`} your watch read about ${Math.round((long.ratio - 1) * 100)}% long, so on plan it will likely show about ${fmtPace(runPace / long.ratio)} /${unit()} while you run. Check your time at the race's km markers rather than the watch's distance.`}
+        </p>
+      )}
       <div className="split-scroll">
         <table className="split-table">
           <thead>
-            <tr><th>Km</th>{hilly && <th>Climb</th>}<th>Pace</th><th>Split</th><th>Elapsed</th><th>Gels</th></tr>
+            <tr><th>Km</th>{hilly && <th>Climb</th>}<th>{stopped > 0 ? 'Run at' : 'Pace'}</th><th>Split</th><th>Elapsed</th><th>Gels</th></tr>
           </thead>
           <tbody>
             {rows.map(b => {

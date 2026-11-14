@@ -143,6 +143,8 @@ export interface RaceStrategy {
   scheme: PacingScheme
   /** Water stations, in km from the start. */
   stations: number[]
+  /** Seconds walking to drink at each station; 0 or unset runs through. */
+  stopSec?: number | null
   /** Carbohydrate in one gel, in grams. */
   gelCarbs: number
   /** Carbohydrate to aim for an hour; when unset, a default from the race's length. */

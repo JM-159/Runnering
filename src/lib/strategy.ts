@@ -103,41 +103,61 @@ export function timeAt(steps: Step[], km: number): number {
   return t
 }
 
+/** Water stations in a race (km from the start) where you stop, walking to drink, for `sec` seconds each. */
+export interface Stops { at: number[]; sec: number }
+const NO_STOPS: Stops = { at: [], sec: 0 }
+
+/** The stations a race of `distanceKm` passes, once each and in order. */
+export const stationsIn = (stations: number[], distanceKm: number) =>
+  [...new Set(stations.map(km => Math.round(km * 100) / 100))].filter(km => km > 0 && km < distanceKm).sort((a, b) => a - b)
+
+/** Seconds stopped at stations up to `km`, counting one at exactly `km` when `reached`. */
+const stoppedBy = (stops: Stops, km: number, reached: boolean) => stops.sec * stops.at.filter(s => (reached ? s <= km : s < km)).length
+
+/**
+ * Seconds from the start to a distance: running time plus the stops before it. With `reached`,
+ * a stop at exactly that distance is included (the end of a block); without, it isn't (arriving at a station).
+ */
+export const elapsedAt = (steps: Step[], km: number, stops: Stops = NO_STOPS, reached = true) => timeAt(steps, km) + stoppedBy(stops, km, reached)
+
 export interface Block {
   fromKm: number
   toKm: number
-  /** Seconds for the block, and the average pace in seconds per km. */
+  /** Seconds for the block, stops at stations included. */
   sec: number
+  /** The pace to run between stations, in seconds per km. */
   paceSec: number
-  /** Seconds from the start to the end of the block. */
+  /** Seconds stopped at stations in the block. */
+  stopSec: number
+  /** Seconds from the start to the end of the block, stops included. */
   elapsedSec: number
   /** Climb and descent in the block, in metres. */
   gainM: number
   lossM: number
 }
 
-/** The steps grouped into BLOCK_KM blocks, the last one shorter. */
-export function blocks(steps: Step[], distanceKm: number, course?: Course | null): Block[] {
+/** The steps grouped into BLOCK_KM blocks, the last one shorter, with any stops at stations added. */
+export function blocks(steps: Step[], distanceKm: number, course?: Course | null, stops: Stops = NO_STOPS): Block[] {
   const out: Block[] = []
   for (let from = 0; from < distanceKm - 1e-9; from += BLOCK_KM) {
     const to = Math.min(distanceKm, from + BLOCK_KM)
     // A last bit under 1 km joins the block before it, so the table doesn't end on a 0.2 km row.
     if (distanceKm - to > 1e-9 && distanceKm - to < 1) {
-      out.push(block(steps, from, distanceKm, course))
+      out.push(block(steps, from, distanceKm, course, stops))
       break
     }
-    out.push(block(steps, from, to, course))
+    out.push(block(steps, from, to, course, stops))
   }
   return out
 }
 
-function block(steps: Step[], from: number, to: number, course?: Course | null): Block {
-  const start = timeAt(steps, from)
-  const end = timeAt(steps, to)
+function block(steps: Step[], from: number, to: number, course: Course | null | undefined, stops: Stops): Block {
+  const run = timeAt(steps, to) - timeAt(steps, from)
+  const stopped = stoppedBy(stops, to, true) - stoppedBy(stops, from, true)
   const { gainM, lossM } = course?.hasElevation
     ? climb([heightAt(course, from), ...course.points.filter(p => p.km > from && p.km < to).map(p => p.ele), heightAt(course, to)])
     : { gainM: 0, lossM: 0 }
-  return { fromKm: from, toKm: to, sec: end - start, paceSec: (end - start) / (to - from), elapsedSec: end, gainM, lossM }
+  return { fromKm: from, toKm: to, sec: run + stopped, paceSec: run / (to - from), stopSec: stopped, elapsedSec: elapsedAt(steps, to, stops), gainM, lossM }
 }
 
 /** Carbohydrate to aim for an hour by default: within Burke et al. 2011's 30–60 g up to 2.5 hours, more beyond. */
@@ -173,18 +193,18 @@ export interface GelPlan {
  * that come nearest those times overall, never within MIN_GEL_GAP_SEC of each other nor two at
  * one station. When the stations can't fit that many, there is one fewer, spread out again.
  */
-export function gelPlan(steps: Step[], stations: number[], gelCarbs: number, carbsPerHour: number): GelPlan {
-  const total = steps.reduce((s, x) => s + x.sec, 0)
+export function gelPlan(steps: Step[], stations: number[], gelCarbs: number, carbsPerHour: number, stopSec = 0): GelPlan {
   const end = steps.length ? steps[steps.length - 1].toKm : 0
+  const stops: Stops = { at: stationsIn(stations, end), sec: stopSec }
+  const total = steps.reduce((s, x) => s + x.sec, 0) + stops.sec * stops.at.length
   const window: [number, number] = [FIRST_GEL_SEC, total - LAST_GEL_GAP_SEC]
   const none = { gels: [], totalCarbs: 0, perHour: 0, window }
   if (total < NO_GEL_UNDER_SEC || window[1] < window[0]) return { ...none, wanted: 0, short: true }
   const wanted = gelCarbs > 0 && carbsPerHour > 0 ? Math.max(1, Math.round((carbsPerHour * total) / 3600 / gelCarbs)) : 0
   // Stations where a gel may go: from NEAR_STATION_SEC before the window opens until it closes.
-  const at = [...new Set(stations.map(km => Math.round(km * 100) / 100))]
-    .filter(km => km > 0 && km < end)
-    .sort((a, b) => a - b)
-    .map(km => ({ km, sec: timeAt(steps, km) }))
+  // When you reach each station: running time plus the stops at the stations before it.
+  const at = stops.at
+    .map(km => ({ km, sec: elapsedAt(steps, km, stops, false) }))
     .filter(s => s.sec >= window[0] - NEAR_STATION_SEC && s.sec <= window[1])
   const apartOk = (a: number, b: number) => b - a >= MIN_GEL_GAP_SEC - 30
   // No more gels than fit MIN_GEL_GAP_SEC apart in the window.

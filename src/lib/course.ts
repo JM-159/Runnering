@@ -4,7 +4,14 @@
 
 import type { Course, CoursePoint } from './types'
 
-export interface GpxPoint { lat: number; lon: number; ele: number | null; name: string }
+export interface GpxPoint { lat: number; lon: number; ele: number | null; name: string; desc: string }
+
+/**
+ * Waypoints that name a water or aid station. Route planners such as plotaroute.com also save
+ * turn-by-turn directions ("Turn right onto…") and the start and finish as waypoints, which aren't.
+ */
+const STATION_WORDS = /water|drink|hydrat|aid\b|station|refresh|100 ?plus|isotonic|\bgels?\b|sponge|\bws ?\d/i
+export const isStation = (w: Pick<GpxPoint, 'name' | 'desc'>) => STATION_WORDS.test(`${w.name} ${w.desc}`) && !/^(turn|keep|at roundab|continue|head|bear|exit)/i.test(w.name)
 export interface Gpx { name: string; points: GpxPoint[]; waypoints: GpxPoint[] }
 
 /** The course is kept every this many km... */
@@ -34,7 +41,7 @@ function pointsOf(xml: string, tag: string): GpxPoint[] {
     const lon = num(attr(m[1], 'lon'))
     if (lat == null || lon == null || Math.abs(lat) > 90 || Math.abs(lon) > 180) continue
     const body = m[2] ?? ''
-    out.push({ lat, lon, ele: num(child(body, 'ele')), name: text(child(body, 'name')) })
+    out.push({ lat, lon, ele: num(child(body, 'ele')), name: text(child(body, 'name')), desc: text(child(body, 'desc') ?? child(body, 'cmt')) })
   }
   return out
 }
@@ -102,8 +109,8 @@ export function courseFrom(gpx: Gpx, raceKm: number, fileName: string): Course {
   const points: CoursePoint[] = marks.map((km, i) => ({ km: Math.round(km * 1000) / 1000, ele: Math.round(smooth[i] * 10) / 10 }))
   const { gainM, lossM } = climb(smooth)
 
-  // Each waypoint at the distance of the nearest point of the course, if it is near it.
-  const waypoints = gpx.waypoints.flatMap(w => {
+  // Each station waypoint at the distance of the nearest point of the course, if it is near it.
+  const waypoints = gpx.waypoints.filter(isStation).flatMap(w => {
     let best = Infinity
     let bestI = 0
     pts.forEach((p, i) => {
