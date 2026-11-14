@@ -31,6 +31,7 @@ export const EVIDENCE = {
   load: 'Foster et al. 2001',
   injury: 'Correia et al. 2024',
   pacing: 'Sha et al. 2024',
+  intervals: 'Seiler et al. 2013',
 }
 
 /** Limits no method can change. */
@@ -74,14 +75,62 @@ export const GROWTH_SCALE: Record<Intensity, number> = { easy: 0.5, balanced: 0.
 const RACE_PHASE_WEEKS = 8
 /** Long runs expected to take longer than this, in minutes, include practising fuelling (Burke et al. 2011). */
 const FUEL_MINUTES = 75
+/** In a marathon's last weeks, long runs longer than this, in minutes, rehearse race-day fuelling (Burke et al. 2011). */
+const FUEL_REHEARSE_MINUTES = 120
+/** Races expected to take longer than this, in minutes, have carbohydrate loading before them (Burke et al. 2011). */
+const LOAD_MINUTES = 90
 /** Easy pace assumed for timing a long run when there is no VDOT, in seconds per km. */
 const FALLBACK_EASY_PACE = 400
 /** The most of a long run at marathon pace, in km. */
 const MARATHON_PACE_MAX_KM = 14
+/**
+ * The last weeks before a marathon, taper included, when every long run has marathon-pace work:
+ * a stretch at marathon pace, then a fast finish, in turn (BOOKS.racePace).
+ */
+const MARATHON_PACE_WEEKS = 12
+/** The first stretch at marathon pace, in km, and how much each one after it adds. */
+const MARATHON_PACE_FIRST_KM = 6
+const MARATHON_PACE_STEP_KM = 2
+/** A stretch at marathon pace is at most this share of its long run. */
+const MARATHON_PACE_SHARE = 0.5
+/** A fast-finish long run ends with this many km at marathon pace. */
+const FAST_FINISH_KM = 3
 /** A long run with a stretch at marathon pace is this share of the week's longest, so the hardest long runs alternate. */
 const MARATHON_PACE_LONG = 0.9
 /** A race on the way to the goal race needs this many days before the goal and after the race before it. */
 const ON_THE_WAY_GAP_DAYS = 42
+
+/** Coaching books behind rules that studies don't settle. The plan says so wherever it uses one. */
+export const BOOKS = {
+  longCap: "Daniels' Running Formula and the Hansons Marathon Method",
+  mediumLong: 'Advanced Marathoning by Pfitzinger and Douglas',
+  strides: 'Daniels, Pfitzinger and Magness',
+  racePace: 'Advanced Marathoning and the Hansons Marathon Method',
+}
+/** Weeks with a long run this long or longer, in km, have a medium-long run (BOOKS.mediumLong). */
+const MEDIUM_LONG_FROM = 18
+/** A medium-long run is about this share of the week's long run. */
+const MEDIUM_LONG_SHARE = 0.6
+/** ...as long as the week's other easy runs still average at least this, in km. */
+const MEDIUM_LONG_OTHERS = 5
+/** Up to this many easy runs a week finish with strides (BOOKS.strides). */
+const STRIDES_PER_WEEK = 2
+const MEDIUM_LONG: MethodSession = {
+  name: 'Medium-long run', vdotPct: [0.62, 0.7], zone: 2,
+  detail: 'Medium-long run: easy and steady. A second longer run in the week builds endurance without making the long run longer.',
+}
+const STRIDES_NOTE = ' Finish with 6 strides: 20 seconds each, building smoothly to fast but relaxed, walking back between them.'
+/** A long run stops growing once it would take longer than this, in minutes (BOOKS.longCap). */
+const LONG_MAX_MINUTES = 180
+/** It also grows only while it is at most this share of its week (BOOKS.longCap). */
+const LONG_MAX_SHARE = 0.4
+/** With few training days the long run may be a bigger share, so it can still be the week's longest run. */
+const longShareFor = (days: number) => (days <= 2 ? 1 : days === 3 ? 0.5 : LONG_MAX_SHARE)
+/** The long-run pace, in seconds per km: the middle of the method's long-run range. */
+const longPace = (method: TrainingMethod, vdot: number | null) =>
+  vdot ? avg(method.long.vdotPct.map(p => paceAtIntensity(vdot, p))) : FALLBACK_EASY_PACE
+/** The longest a long run may be: LONG_MAX_MINUTES at the long-run pace. */
+const longTimeKm = (method: TrainingMethod, vdot: number | null) => floorHalf((LONG_MAX_MINUTES * 60) / longPace(method, vdot))
 
 export type RaceType = '5k' | '10k' | 'half' | 'marathon'
 
@@ -403,7 +452,25 @@ export function easeSession(p: PlannedRun, method: TrainingMethod, fit: PlanFitn
 
 // ---- building a plan --------------------------------------------------------
 
-interface Slot { date: Date; kind: RunKind; km: number; def: MethodSession; workKm?: number }
+/** How many repeats of how long fit a session's time at the target pace: four when they can (Seiler et al. 2013). */
+function repeatsFor(def: MethodSession, workKm: number, vdot: number | null): { n: number; each: number; jog: number } | null {
+  const reps = (def as Partial<HardSession>).repeats
+  if (!reps || !vdot) return null
+  const minutes = (workKm * avg(def.vdotPct.map(p => paceAtIntensity(vdot, p)))) / 60
+  const [shortest, longest] = reps.minutes
+  const each = Math.min(longest, Math.max(shortest, Math.round(minutes / 4)))
+  return { n: Math.max(2, Math.round(minutes / each)), each, jog: reps.jog }
+}
+
+/** A hard session's note: how to run it, and how much of it is at the target pace. */
+function hardNote(def: MethodSession, workKm: number, vdot: number | null): string {
+  const r = repeatsFor(def, workKm, vdot)
+  return r
+    ? `Easy warm-up, then ${r.n} × ${r.each} minutes at the target pace with ${r.jog} minutes of jogging between, then an easy cool-down. About ${fmtKm(workKm)} at the target pace in all.`
+    : `${def.detail} About ${fmtKm(workKm)} of it at the target pace.`
+}
+
+interface Slot { date: Date; kind: RunKind; km: number; def: MethodSession; workKm?: number; medium?: boolean }
 
 /** The day in `days` that comes last in the runner's week. */
 function lastOfWeek(days: number[], weekStart: 0 | 1): number {
@@ -447,6 +514,10 @@ interface WeekInput {
   keepEasy: number
   /** Last week's long run and hard days: an easy day right after them is the first to become a rest day. */
   recent: Date[]
+  /** Last week's long run, which the medium-long run keeps away from. */
+  prevLong?: Date
+  /** A taper week has no medium-long run. */
+  taper: boolean
 }
 
 interface Filled { slots: Slot[]; longMerged: boolean; longKm: number }
@@ -489,8 +560,25 @@ function fillWeek(w: WeekInput): Filled | null {
     long = 0
     perEasy = spread()
   }
+  // With a long run of MEDIUM_LONG_FROM km or more, the easy run furthest from this week's and last
+  // week's long run is a medium-long run (BOOKS.mediumLong), never the day after a long run.
+  let mediumDate: Date | undefined
+  let mediumKm = 0
+  if (!w.taper && w.longDate && long >= MEDIUM_LONG_FROM && easyDates.length >= 2) {
+    const longs = [w.longDate, ...(w.prevLong ? [w.prevLong] : [])]
+    const fromLong = (d: Date) => Math.min(...longs.map(x => gap(d, x)))
+    const pick = easyDates.filter(d => fromLong(d) >= 2).sort((a, b) => fromLong(b) - fromLong(a) || a.getTime() - b.getTime())[0]
+    if (pick) {
+      const km = floorHalf(Math.min(long * MEDIUM_LONG_SHARE, cap(pick), easy - MEDIUM_LONG_OTHERS * (easyDates.length - 1)))
+      if (km > perEasy * 1.2) {
+        mediumDate = pick
+        mediumKm = km
+        perEasy = (easy - km) / (easyDates.length - 1)
+      }
+    }
+  }
   // Easy runs are never longer than the long run, and never past the single-run limit.
-  const easyKm = (d: Date) => floorKm(Math.min(perEasy, cap(d), long > 0 ? long : Infinity))
+  const easyKm = (d: Date) => (d === mediumDate ? mediumKm : floorKm(Math.min(perEasy, cap(d), long > 0 ? long : Infinity)))
 
   const planned = hardSum() + long + sum(easyDates, easyKm)
   // A little stricter than checkPlan's 5% leeway, so rounding distances down can't tip a week over.
@@ -502,7 +590,9 @@ function fillWeek(w: WeekInput): Filled | null {
       return { date, kind: w.hardDefs[i].kind as RunKind, km, def: w.hardDefs[i] as MethodSession, workKm: round1(km * workShare(w.hardDefs[i])) }
     }),
     ...(w.longDate && long > 0 ? [{ date: w.longDate, kind: 'long' as RunKind, km: floorKm(long), def: method.long as MethodSession }] : []),
-    ...easyDates.map(date => ({ date, kind: 'easy' as RunKind, km: easyKm(date), def: method.easy })),
+    ...easyDates.map(date => (date === mediumDate
+      ? { date, kind: 'easy' as RunKind, km: mediumKm, def: { ...MEDIUM_LONG, vdotPct: method.easy.vdotPct, zone: method.easy.zone }, medium: true }
+      : { date, kind: 'easy' as RunKind, km: easyKm(date), def: method.easy })),
   ]
   return {
     slots: slots.filter(s => s.km >= MIN_EASY_KM).sort((a, b) => a.date.getTime() - b.date.getTime()),
@@ -620,6 +710,7 @@ function buildSegment(settings: PlanSettings, method: TrainingMethod, ctx: PlanC
 
   // ---- race pace and the mix of hard sessions
   const fit = opt.fit
+  const easyMid = longPace(method, fit.vdot)
   const rp = race ? racePaceFor(race, fit.vdot, method) : null
   const hasTempo = method.hard.some(s => s.kind === 'tempo')
   // Race-pace work is for the goal race only, not for races on the way.
@@ -634,12 +725,18 @@ function buildSegment(settings: PlanSettings, method: TrainingMethod, ctx: PlanC
   // the way, the long run keeps building toward the goal race.
   const buildTo = opt.goal ? (raceInPlan ? race : null) : opt.goalRace
   const longBuild = !!(buildTo && buildTo.distanceKm >= 10)
-  const longMax = longBuild ? Math.min(method.long.maxKm, buildTo!.distanceKm + (raceType(buildTo!.distanceKm) === 'half' ? 1 : 0)) : method.long.maxKm
+  const longWanted = longBuild ? Math.min(method.long.maxKm, buildTo!.distanceKm + (raceType(buildTo!.distanceKm) === 'half' ? 1 : 0)) : method.long.maxKm
+  // No long run takes more than LONG_MAX_MINUTES at the long-run pace (BOOKS.longCap).
+  const timeKm = longTimeKm(method, fit.vdot)
+  const longMax = Math.min(longWanted, timeKm)
+  // The long run grows only while it is at most this share of the week (BOOKS.longCap).
+  const shareMax = longShareFor(days.length)
+  let longHeld = false
   // When the goal race's own last weeks start, counted from this part's first week.
-  const goalPhase = (opt.weekTotal ?? nWeeks) - opt.weekOffset - RACE_PHASE_WEEKS
+  const goalPhase = (opt.weekTotal ?? nWeeks) - opt.weekOffset - (opt.goalType === 'marathon' ? MARATHON_PACE_WEEKS : RACE_PHASE_WEEKS)
   const startLongAt = (rate: number) => Math.max(typicalLong, method.long.share * base, 0.9 * priorLong,
     longBuild && recentLong < longMax ? Math.min(longMax, recentLong * (1 + rate)) : 0)
-  const firstLong = (rate: number) => (hasLong ? Math.min(startCap, method.long.maxKm, startLongAt(rate)) : 0)
+  const firstLong = (rate: number) => (hasLong ? Math.min(startCap, method.long.maxKm, timeKm, startLongAt(rate)) : 0)
   // Toward a race far off, the long run spreads its build so it reaches its longest about when the
   // race-specific weeks start, instead of months early and then every week until the race.
   const buildWeeks = Array.from({ length: Math.max(0, goalPhase) }, (_, w) => w).filter(w => w > 0 && !isCutback(w)).length
@@ -663,10 +760,11 @@ function buildSegment(settings: PlanSettings, method: TrainingMethod, ctx: PlanC
   // ---- weekly targets: the long run and the rest of the week each grow at their own pace
   const keep = method.taper.keep
   const taperLen = raceInPlan ? Math.min(keep.length, nWeeks) : 0
-  // Every other long run in the last weeks before a marathon has a stretch at marathon pace.
+  // In the last weeks before a marathon, long runs take turns: a stretch at marathon pace, then a fast finish.
   const marathonPaceWeeks = opt.goal && type === 'marathon' && !!rpSession && raceInPlan && hasLong
+  const inMarathonPhase = (w: number) => marathonPaceWeeks && w >= nWeeks - MARATHON_PACE_WEEKS
   let marathonPaceTurn = true
-  const targets: { start: Date; target: number; long: number; kind: WeekKind; marathonPace: boolean }[] = []
+  const targets: { start: Date; target: number; long: number; kind: WeekKind; marathonPace: boolean; fastFinish: boolean }[] = []
   let peakL = L0
   let peakR = R0
   let skippedCutback = false
@@ -690,7 +788,7 @@ function buildSegment(settings: PlanSettings, method: TrainingMethod, ctx: PlanC
       kind = 'cutback'
     } else if (tired && w < 2) {
       kind = 'hold'
-    } else if (marathonPaceWeeks && w >= nWeeks - RACE_PHASE_WEEKS && marathonPaceTurn) {
+    } else if (inMarathonPhase(w) && marathonPaceTurn) {
       // A week with a marathon-pace long run holds steady rather than growing, so the week after
       // it never jumps more than 10% past the biggest one before.
       if (cutback) skippedCutback = true
@@ -698,10 +796,28 @@ function buildSegment(settings: PlanSettings, method: TrainingMethod, ctx: PlanC
     } else {
       // A harder week right before the taper helped in Wang et al. 2023, so it is never a lighter one.
       if (cutback) skippedCutback = true
-      L = peakL >= longMax ? peakL : Math.min(longMax, peakL * (1 + longRate))
       R = peakR * (1 + growth)
+      // A long run behind its share of the week, after waiting for the week to catch up, may grow
+      // faster than its spread-out rate to reach that share, though never faster than `fastest`.
+      const grown = peakL * (1 + longRate)
+      const catchUp = shareMax < 1 ? Math.min(peakL * (1 + fastest), shareMax * (grown + R)) : 0
+      L = peakL >= longMax ? peakL : Math.min(longMax, Math.max(grown, catchUp))
+      // The week grows as before, but the long run grows only while it stays within its share of
+      // the week, and the rest of the week takes what it can't. It never shrinks for it: one that is
+      // already a bigger share waits for the rest of the week to catch up.
+      const longCap = (week: number) => Math.max(peakL, shareMax * week)
+      if (L > longCap(L + R)) {
+        const week = L + R
+        L = longCap(week)
+        R = week - L
+        longHeld = true
+      }
       if (L + R > ceiling) {
-        // The long run keeps growing to its longest; the rest of the week gives way.
+        // The long run keeps growing up to its share of the most a week may be; the rest of the week gives way.
+        if (L > longCap(ceiling)) {
+          L = longCap(ceiling)
+          longHeld = true
+        }
         R = Math.max(sum(minOthers, k => k), ceiling - L)
         L = Math.min(L, ceiling - R)
         capped = true
@@ -712,13 +828,15 @@ function buildSegment(settings: PlanSettings, method: TrainingMethod, ctx: PlanC
     }
     if (raceInPlan && w === nWeeks - 1) kind = 'race'
     let marathonPace = false
-    if (marathonPaceWeeks && w >= nWeeks - RACE_PHASE_WEEKS && kind !== 'cutback' && kind !== 'race') {
+    let fastFinish = false
+    if (inMarathonPhase(w) && kind !== 'cutback' && kind !== 'race') {
       marathonPace = marathonPaceTurn
+      fastFinish = !marathonPaceTurn
       marathonPaceTurn = !marathonPaceTurn
       // That week's long run is a little shorter, so the longest ones alternate with these.
       if (marathonPace) L *= MARATHON_PACE_LONG
     }
-    targets.push({ start, target: L + R, long: L, kind, marathonPace })
+    targets.push({ start, target: L + R, long: L, kind, marathonPace, fastFinish })
   }
 
   // ---- notes on where the plan starts, in its first part
@@ -745,14 +863,18 @@ function buildSegment(settings: PlanSettings, method: TrainingMethod, ctx: PlanC
 
   const paceText = (sec: number | null) => (sec ? `${fmtPace(sec)} /${unit()}` : null)
   const rpText = paceText(rp?.sec ?? null)
-  const easyMid = fit.vdot ? avg(method.long.vdotPct.map(p => paceAtIntensity(fit.vdot!, p))) : FALLBACK_EASY_PACE
+  // How long the race should take, and whether that is long enough to load up on carbohydrate first.
+  const raceSec = race ? (rp?.sec ? rp.sec * race.distanceKm : race.goalSec) : null
+  const loading = !!raceSec && raceSec > LOAD_MINUTES * 60
+  const loadGrams = profile.weightKg > 0 ? ` (about ${Math.round(profile.weightKg) * 10}–${Math.round((profile.weightKg * 12) / 10) * 10} g a day for you)` : ''
+  const loadText = `for the 36–48 hours before the race, eat about 10–12 g of carbohydrate per kg of body weight a day${loadGrams}`
   if (opt.goal && race && type && method.hard.length) {
     const both = hasTempo && method.hard.some(s => s.kind === 'intervals')
     const mix: Record<RaceType, string> = {
       '5k': 'Toward a 5 km race, two hard sessions in three are intervals.',
       '10k': 'Toward a 10 km race, intervals and threshold runs take turns.',
       half: `Toward a half marathon, most hard sessions are threshold runs${rpSession ? `, and in the last ${RACE_PHASE_WEEKS} weeks every other one is at half-marathon pace${rpText ? `, about ${rpText}` : ''}` : ''}.`,
-      marathon: `Toward a marathon, most hard sessions are threshold runs${rpSession ? `, and in the last ${RACE_PHASE_WEEKS} weeks every other long run has a stretch at marathon pace${rpText ? `, about ${rpText}` : ''}${wantHard >= 2 ? `, in place of one of that week's ${wantHard} hard sessions` : wantHard === 1 ? ', in place of that week\'s hard session' : ''}. Those long runs are a little shorter than the others, so the longest ones alternate with them` : ''}.`,
+      marathon: `Toward a marathon, most hard sessions are threshold runs${rpSession ? `. In the last ${MARATHON_PACE_WEEKS} weeks your long runs take turns, as in ${BOOKS.racePace}: one has a stretch at marathon pace${rpText ? `, about ${rpText}` : ''}, growing from ${fmtKm(MARATHON_PACE_FIRST_KM)} toward ${fmtKm(MARATHON_PACE_MAX_KM)}${wantHard >= 2 ? `, in place of one of that week's ${wantHard} hard sessions` : wantHard === 1 ? ', in place of that week\'s hard session' : ''}, and the next finishes with its last ${fmtKm(FAST_FINISH_KM)} at marathon pace. The ones with a stretch are a little shorter, so the longest long runs come between them` : ''}.`,
     }
     const why: Record<RaceType, string> = {
       '5k': `${EVIDENCE.raceDistance} found 5 and 10 km times depend most on VO₂ max and the speed you reach at it.`,
@@ -789,6 +911,10 @@ function buildSegment(settings: PlanSettings, method: TrainingMethod, ctx: PlanC
       ? `Weekly distance stays near your current average of ${fmtKm(ceiling)}, which is already more than ${LIMITS.kmPerDay} km for each training day.`
       : `Weekly distance stops growing at ${fmtKm(ceiling)}, about ${LIMITS.kmPerDay} km for each training day. In the 92 marathon plans ${EVIDENCE.marathonPlans} studied, those with the least distance peaked at about 59 km with about 4 runs a week. More training days would raise it.`)
   }
+  if (hasLong && (longHeld || longWanted > timeKm)) {
+    const share = shareMax < 1 ? ` and grow only while they are at most ${Math.round(shareMax * 100)}% of the week, so at times one waits for the rest of the week to catch up` : ''
+    notes.push(`Long runs stay under ${LONG_MAX_MINUTES / 60} hours, about ${fmtKm(timeKm)} at your long-run pace,${share}. That follows ${BOOKS.longCap}, not a study.${longHeld && days.length < 7 ? ' More training days would let your weeks, and so your long run, grow further.' : ''}`)
+  }
 
   // ---- sessions
   const manual = ctx.planned.filter(p => !p.planId)
@@ -813,6 +939,12 @@ function buildSegment(settings: PlanSettings, method: TrainingMethod, ctx: PlanC
   let longest = 0
   let lastEasyCount = 0
   let fuelRuns = 0
+  let rehearseRuns = 0
+  let repeatRuns = 0
+  let mediumRuns = 0
+  let stridesRuns = 0
+  /** Long runs so far with a stretch at marathon pace, which each grow a little on the one before. */
+  let stretches = 0
   const weekTotal = opt.weekTotal ?? nWeeks
 
   const push = (p: Omit<PlannedRun, 'id' | 'planId'>) => {
@@ -861,15 +993,21 @@ function buildSegment(settings: PlanSettings, method: TrainingMethod, ctx: PlanC
         if (date === hardDate && workKm >= 1) {
           push({
             date: dayKey(date), kind: def.kind, distanceKm: hardKm, workKm,
-            note: `${def.detail} Shorter than usual, with about ${fmtKm(workKm)} at the target pace: enough to keep your legs used to it without tiring them.`,
+            note: repeatsFor(def, workKm, fit.vdot)
+              ? `${hardNote(def, workKm, fit.vdot)} Shorter than usual: enough to keep your legs used to it without tiring them.`
+              : `${def.detail} Shorter than usual, with about ${fmtKm(workKm)} at the target pace: enough to keep your legs used to it without tiring them.`,
             ...paceRange(fit.vdot, def.vdotPct), zone: zonesOk ? def.zone : undefined, effort: effortRange(def.vdotPct),
             why: `Race week: ${race.name} is on ${fmtDate(parseDay(race.date), 'long')}. A short ${def.name.toLowerCase()} keeps the intensity in the taper (${EVIDENCE.taper}).`,
           })
         } else {
           const lastRun = date === avail[avail.length - 1]
+          const toRace = daysBetween(date, parseDay(race.date))
+          const load = loading && toRace >= 1 && toRace <= 2
+            ? ` Carbohydrate loading: ${loadText}, mostly from easy-to-digest foods such as rice, bread, pasta, potatoes and sports drinks (${EVIDENCE.fuel}).`
+            : ''
           push({
             date: dayKey(date), kind: 'easy', distanceKm: date === hardDate ? floorKm(Math.min(hardKm, 8)) : easyKm(date),
-            note: `Short and relaxed, so you arrive at the race fresh.${lastRun ? ` On race day, start at ${rpText ?? 'your race pace'} or a little slower, and hold it evenly.` : ''}`,
+            note: `Short and relaxed, so you arrive at the race fresh.${lastRun ? ` On race day, start at ${rpText ?? 'your race pace'} or a little slower, and hold it evenly.` : ''}${load}`,
             ...paceRange(fit.vdot, method.easy.vdotPct), zone: zonesOk ? method.easy.zone : undefined, effort: effortRange(method.easy.vdotPct),
             why: `Race week: ${race.name} is on ${fmtDate(parseDay(race.date), 'long')}. Easy run from ${ref(method.easy.source)}.`,
           })
@@ -894,7 +1032,10 @@ function buildSegment(settings: PlanSettings, method: TrainingMethod, ctx: PlanC
       if (hardDates.length < h) hardDates = pickHard(candidates, h, [...prevHard, ...manualHard])
       if (hardDates.length < h) continue
       const hardDefs = hardDates.map((_, i) => turn[(hardIdx + i) % turn.length])
-      const f = fillWeek({ target: wk.target, room, long: wk.long, avail, longDate, hardDates, hardDefs, method, cap, keepEasy, recent: [...prevHard, ...(prevLong ? [prevLong] : [])] })
+      const f = fillWeek({
+        target: wk.target, room, long: wk.long, avail, longDate, hardDates, hardDefs, method, cap, keepEasy,
+        recent: [...prevHard, ...(prevLong ? [prevLong] : [])], prevLong: prevLong ?? undefined, taper: wk.kind === 'taper',
+      })
       if (!f) continue
       // A hard session never squeezes the long run much below what it could be; drop the hard session instead.
       // A taper lets it squeeze more, since keeping the intensity matters more there than the long run.
@@ -910,27 +1051,57 @@ function buildSegment(settings: PlanSettings, method: TrainingMethod, ctx: PlanC
     if (fullWeek && filled.slots.length < avail.length && wk.kind !== 'taper') restDays = true
     hardIdx += used
 
-    // The stretch at marathon pace stays inside the week's share of harder running.
+    // Marathon-pace work stays inside the week's share of harder running. The stretches grow from
+    // one long run to the next; a fast finish is the last few km.
     const longSlot = filled.slots.find(s => s.kind === 'long')
-    if (marathonPace && longSlot) {
+    let finishKm = 0
+    if ((marathonPace || wk.fastFinish) && longSlot) {
       const hardRoom = (1 - method.easyShare) * sum(filled.slots, s => s.km) - sum(filled.slots, s => s.workKm ?? 0)
-      const mp = floorHalf(Math.min(longSlot.km * 0.4, MARATHON_PACE_MAX_KM, hardRoom))
-      if (mp >= 3) longSlot.workKm = mp
+      if (marathonPace) {
+        const mp = floorHalf(Math.min(longSlot.km * MARATHON_PACE_SHARE, MARATHON_PACE_FIRST_KM + MARATHON_PACE_STEP_KM * stretches, MARATHON_PACE_MAX_KM, hardRoom))
+        if (mp >= 3) { longSlot.workKm = mp; stretches++ }
+      } else {
+        finishKm = floorHalf(Math.min(FAST_FINISH_KM, hardRoom))
+        if (finishKm >= 2) longSlot.workKm = finishKm
+        else finishKm = 0
+      }
     }
 
+    // Up to STRIDES_PER_WEEK easy runs finish with strides (BOOKS.strides): never the medium-long run,
+    // nor the day after a long run or hard session, and not after a recent injury.
+    const tiring = [...filled.slots.filter(s => s.kind === 'long' || isHard(s.kind)).map(s => s.date), ...prevHard, ...(prevLong ? [prevLong] : [])]
+    const fresh = injured ? [] : filled.slots.filter(s => s.kind === 'easy' && !s.medium && !tiring.some(t => daysBetween(t, s.date) === 1))
+    const strides = new Set(fresh.length <= STRIDES_PER_WEEK ? fresh : [fresh[0], fresh[fresh.length - 1]])
+
     for (const s of filled.slots) {
-      let note = s.workKm ? `${s.def.detail} About ${fmtKm(s.workKm)} of it at the target pace.` : s.def.detail
+      let note = s.workKm ? hardNote(s.def, s.workKm, fit.vdot) : s.def.detail
+      if (repeatsFor(s.def, s.workKm ?? 0, fit.vdot)) repeatRuns++
       let why = `${head} ${sessionWhy(s.def)}`
+      if (s.medium) {
+        why = `${head} Medium-long run, as in ${BOOKS.mediumLong}.`
+        mediumRuns++
+      }
+      if (strides.has(s)) {
+        note += STRIDES_NOTE
+        stridesRuns++
+      }
       if (s.kind === 'long') {
         longest = Math.max(longest, s.km)
         if (s.workKm) {
-          note = `${s.def.detail} Run ${fmtKm(s.workKm)} of it at marathon pace${rpText ? `, about ${rpText}` : ''}, in the second half.`
-          why += ` Marathon-pace work for the last ${RACE_PHASE_WEEKS} weeks before ${race!.name}.`
+          note = finishKm
+            ? `Easy and steady, then the last ${fmtKm(s.workKm)} at marathon pace${rpText ? ` (about ${rpText})` : ''}, to practise holding it on tired legs.`
+            : `Easy, with ${fmtKm(s.workKm)} at marathon pace${rpText ? ` (about ${rpText})` : ''} in the second half, then easy to the end.`
+          why += ` Marathon-pace work for the last ${MARATHON_PACE_WEEKS} weeks before ${race!.name}, as in ${BOOKS.racePace}.`
         }
         // Rough time for the run, to know whether it is long enough to practise fuelling.
         const minutes = ((s.km - (s.workKm ?? 0)) * easyMid + (s.workKm ?? 0) * (rp?.sec ?? easyMid)) / 60
         if (minutes >= FUEL_MINUTES) {
-          note += ' At over 75 minutes, practise fuelling: 30–60 g of carbohydrate an hour, such as a gel every 30–40 minutes from about half an hour in, with water.'
+          if (inMarathonPhase(w) && minutes >= FUEL_REHEARSE_MINUTES) {
+            note += ' Rehearse race-day fuelling with what you will race with: aim for 60 g of carbohydrate an hour, building toward 90 g from a mix of sugars if your stomach handles it.'
+            rehearseRuns++
+          } else {
+            note += ' At over 75 minutes, practise fuelling: 30–60 g of carbohydrate an hour, such as a gel every 30–40 minutes from about half an hour in, with water.'
+          }
           fuelRuns++
         }
       }
@@ -1010,22 +1181,33 @@ function buildSegment(settings: PlanSettings, method: TrainingMethod, ctx: PlanC
       if (longest <= 21 && longest < longMax) parts.push('More weeks before the race would give your long run time to grow past 21 km.')
     } else {
       parts.push(`Your plan averages ${fmtKm(avgWeek)} a week ${over}${longest ? `, and its longest run is ${fmtKm(longest)}` : ''}. In ${EVIDENCE.volume}, marathon runners who averaged under 40 km a week finished about 6 minutes slower and those over 65 km about 14 minutes faster, and a longest run under 25 km went with finishing about 13 minutes slower. ${EVIDENCE.marathonVolume}, a review of 85 studies, found every measure of how much runners trained, runs a week included, went with faster marathon times.`)
-      if (longest < 25 && longest < longMax) parts.push('More weeks before the race would give your long run time to grow.')
+      if (longest < 25 && longHeld) parts.push('More training days would let your long run pass 25 km while staying a sensible share of the week.')
+      else if (longest < 25 && longest < longMax) parts.push('More weeks before the race would give your long run time to grow.')
     }
     if (days.length <= 3) parts.push('With 3 training days or fewer, a fourth short easy run is the gentlest way to add distance.')
     parts.push('These studies compared runners, so they show a link, not proof that the distance alone made the difference.')
     notes.push(parts.join(' '))
   }
   if (fuelRuns) {
-    notes.push(`Long runs over about ${FUEL_MINUTES} minutes include practising fuelling. ${EVIDENCE.fuel} recommend 30–60 g of carbohydrate an hour in events of 1 to 2.5 hours, and up to 90 g an hour, from a mix of sugars, in longer ones. Practising in training gets your stomach used to it.`)
+    notes.push(`Long runs over about ${FUEL_MINUTES} minutes include practising fuelling. ${EVIDENCE.fuel} recommend 30–60 g of carbohydrate an hour in events of 1 to 2.5 hours, and up to 90 g an hour, from a mix of sugars, in longer ones. Practising in training gets your stomach used to it.${rehearseRuns ? ` In the last ${MARATHON_PACE_WEEKS} weeks, long runs over ${FUEL_REHEARSE_MINUTES / 60} hours rehearse race day: 60 g an hour, building toward 90 g, with what you will race with.` : ''}`)
   }
   if (opt.goal && race && raceInPlan && type) {
-    const raceSec = rp?.sec ? rp.sec * race.distanceKm : race.goalSec
     const fade = type === 'half' ? ` In ${EVIDENCE.volume}, half-marathon runners slowed by 11% on average from start to finish.` : ''
     const fuel = raceSec && raceSec > 3600
       ? ` In a race over an hour, take 30–60 g of carbohydrate an hour${type === 'marathon' ? ', up to 90 g if you have practised it' : ''}, starting about half an hour in (${EVIDENCE.fuel}).`
       : ''
-    notes.push(`On race day, aim for an even pace${rpText ? `, about ${rpText}` : ''}. ${EVIDENCE.pacing} found most runners start faster than they finish, and the slowest runners slow down the most.${fade} Start at your race pace or a little slower, and slower again if it's hot.${fuel}`)
+    const load = loading ? ` Before it, load up on carbohydrate: ${loadText}.` : ''
+    notes.push(`On race day, aim for an even pace${rpText ? `, about ${rpText}` : ''}. ${EVIDENCE.pacing} found most runners start faster than they finish, and the slowest runners slow down the most.${fade} Start at your race pace or a little slower, and slower again if it's hot.${fuel}${load}`)
+  }
+  if (mediumRuns) {
+    notes.push(`In weeks with a long run of ${fmtKm(MEDIUM_LONG_FROM)} or more, one easy run is a medium-long run, about ${Math.round(MEDIUM_LONG_SHARE * 100)}% of the long run and away from it, as in ${BOOKS.mediumLong}. It builds endurance without making the long run longer.`)
+  }
+  const seiler = method.hard.find(s => s.kind === 'intervals' && s.repeats)
+  if (repeatRuns && seiler?.repeats) {
+    notes.push(`Interval sessions use repeats of up to ${seiler.repeats.minutes[1]} minutes at about your 10 km race pace, growing as your weeks do. In ${EVIDENCE.intervals}, 4 × 8 minutes improved fitness more than 4 × 4 minutes at a higher pace or 4 × 16 minutes at a lower one. That study was of trained cyclists.`)
+  }
+  if (stridesRuns) {
+    notes.push(`Up to ${STRIDES_PER_WEEK} easy runs a week finish with strides: short, relaxed bursts of speed that keep your stride quick and smooth, as ${BOOKS.strides} recommend. They are too short to count as hard running.`)
   }
   if (fewerHard) notes.push('Some weeks have fewer hard sessions than the method asks for. That keeps hard days apart, your long run long and most of your running easy. More training days, or more weekly distance, would fit more in.')
   if (longMerged) notes.push('While your long run is short, the long-run day is an easy run like the others.')
@@ -1223,6 +1405,7 @@ export function checkPlan(built: BuiltPlan, settings: PlanSettings, method: Trai
   // The next race on or after a date: a race on the way, or the goal race.
   const races = [...onTheWay.map(r => r.date), ...(race ? [race.date] : [])].sort()
   const nextRace = (k: string) => races.find(d => d >= k)
+  const longLimit = longTimeKm(method, planFitness(ctx.runs, ctx.today).vdot)
 
   for (const p of byDate) {
     const date = parseDay(p.date)
@@ -1239,6 +1422,7 @@ export function checkPlan(built: BuiltPlan, settings: PlanSettings, method: Trai
       if (runs.some(r => r.date === p.date && r.kind === 'long')) problems.push(`The strength session on ${p.date} is on a long-run day.`)
       continue
     }
+    if (p.kind === 'long' && p.distanceKm > longLimit + 0.05) problems.push(`The long run on ${p.date} would take more than ${LONG_MAX_MINUTES / 60} hours.`)
     if (p.distanceKm > runCap(history, date) + 0.05) {
       problems.push(`The run on ${p.date} is more than ${LIMITS.singleRun * 100}% longer than the longest run in the ${LIMITS.singleRunDays} days before it.`)
     }

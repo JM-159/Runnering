@@ -31,6 +31,12 @@ export interface HardSession extends MethodSession {
    * and jogs between repeats. Only this part counts as hard. Defaults to 0.5.
    */
   workShare?: number
+  /**
+   * For a session of repeats: the shortest and longest repeat in minutes, and the minutes of
+   * jogging between. The plan then writes the session out itself, with as many repeats as fit
+   * its time at the target pace, e.g. "4 × 8 minutes".
+   */
+  repeats?: { minutes: [number, number]; jog: number }
 }
 
 export const workShare = (s: HardSession) => s.workShare ?? 0.5
@@ -105,9 +111,12 @@ export const DEFAULT_METHOD: TrainingMethod = {
       kind: 'tempo', name: 'Threshold run', vdotPct: [0.83, 0.88], zone: 4, share: 0.16, workShare: 0.45,
       detail: 'Easy warm-up, then one steady stretch at the target pace, then an easy cool-down.',
     },
+    // Longer repeats at about 10 km race pace: in Seiler et al. 2013, 4 × 8 minutes improved fitness
+    // more than 4 × 4 minutes at a higher pace or 4 × 16 minutes at a lower one.
     {
-      kind: 'intervals', name: 'Intervals', vdotPct: [0.95, 1], zone: 5, share: 0.14, workShare: 0.3,
-      detail: 'Easy warm-up, then 3-minute repeats at the target pace with 2 minutes of jogging between, then an easy cool-down.',
+      kind: 'intervals', name: 'Intervals', vdotPct: [0.9, 0.94], zone: 4, share: 0.18, workShare: 0.55,
+      repeats: { minutes: [3, 8], jog: 2 },
+      detail: 'Easy warm-up, then repeats of up to 8 minutes at the target pace with 2 minutes of jogging between, then an easy cool-down.',
     },
   ],
   build: { weeklyPct: 0.08, cutbackEvery: 4, cutbackPct: 0.2 },
@@ -177,6 +186,13 @@ export function validateMethod(raw: unknown): { method: TrainingMethod } | { err
         if (s.kind !== 'tempo' && s.kind !== 'intervals') problems.push(`hard[${i}].kind should be "tempo" or "intervals"`)
         num(s.share, `hard[${i}].share`, 0.05, 0.4)
         if (s.workShare !== undefined) num(s.workShare, `hard[${i}].workShare`, 0.1, 1)
+        if (s.repeats !== undefined) {
+          const r = s.repeats
+          const m = isObj(r) ? r.minutes : undefined
+          if (!isObj(r) || !Array.isArray(m) || m.length !== 2 || m.some(x => typeof x !== 'number' || x < 0.5 || x > 30) || m[0] > m[1]) {
+            problems.push(`hard[${i}].repeats.minutes should be the shortest and longest repeat, from 0.5 to 30 minutes`)
+          } else num(r.jog, `hard[${i}].repeats.jog`, 0, 10)
+        }
       }
     })
     if (!raw.hard.length && Object.values(per).some(n => typeof n === 'number' && n > 0)) {

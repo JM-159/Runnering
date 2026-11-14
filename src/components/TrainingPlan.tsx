@@ -341,7 +341,7 @@ function PlanSetup({ onClose, onSaved }: { onClose: () => void; onSaved: (messag
             <button type="button" key={d} aria-pressed={s.days.includes(d)} onClick={() => toggleDay(d)}>{weekday(d)}</button>
           ))}
         </div>
-        <small>{s.days.length ? `${plural(s.days.length, 'day')} a week.` : 'Pick at least one day.'}</small>
+        <small>{s.days.length ? daysHint(s.days.length, built?.summary.baseKm ?? 0) : 'Pick at least one day.'}</small>
       </div>
 
       {chosenDays.length > 1 && (
@@ -392,6 +392,12 @@ function PlanSetup({ onClose, onSaved }: { onClose: () => void; onSaved: (messag
       {error && <p className="error" role="alert">{error}</p>}
     </Modal>
   )
+}
+
+/** What a number of training days allows: weekly distance grows to LIMITS.kmPerDay a day, or your current average if more. */
+function daysHint(n: number, baseKm: number): string {
+  const most = Math.max(LIMITS.kmPerDay * n, baseKm)
+  return `${plural(n, 'day')} a week: weekly distance can build to about ${fmtDist(most, 0)} ${unit()}.${n < 7 ? ' More days let it grow further and keep your long run a smaller share of the week.' : ''}`
 }
 
 function methodHint(method: TrainingMethod): string {
