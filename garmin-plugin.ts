@@ -155,6 +155,12 @@ function toHealth(r: Row) {
     sleepScore: num(r.sleep_score),
     sleepQuality: r.sleep_quality ?? null,
     sleepSec: num(r.sleep_sec),
+    // Overnight HRV: missing from tables made before it was synced.
+    hrv: num(r.hrv),
+    hrvWeek: num(r.hrv_week),
+    hrvLow: num(r.hrv_low),
+    hrvHigh: num(r.hrv_high),
+    hrvStatus: r.hrv_status ?? null,
   }
 }
 

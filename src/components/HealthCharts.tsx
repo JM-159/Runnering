@@ -7,6 +7,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { addDays, dayKey, fmtDate, fmtSpan, parseDay, startOfWeek } from '../lib/format'
 import { useStore, type HealthRange } from '../lib/store'
+import { restingHrOf } from '../lib/plan'
 import type { DayHealth } from '../lib/types'
 import { SyncButton } from './ui'
 
@@ -18,6 +19,7 @@ const RANGES: { days: HealthRange; label: string }[] = [
 const QUALITY: Record<string, string> = { EXCELLENT: 'Excellent', GOOD: 'Good', FAIR: 'Fair', POOR: 'Poor' }
 const HEART = 'var(--pink)'
 const SLEEP = 'var(--violet)'
+const HRV = 'var(--cyan)'
 
 /** One position on the x axis: a day, or a week when showing 12 months. */
 interface Slot { key: string; start: Date; days: DayHealth[]; weekly: boolean }
@@ -89,6 +91,7 @@ export default function HealthCharts() {
         <div className="health-grid">
           <RestingHeartRate slots={slots} shown={shown} span={span} today={today} active={active} setActive={setActive} />
           <SleepScore slots={slots} shown={shown} span={span} today={today} active={active} setActive={setActive} />
+          {shown.some(d => has(d.hrvWeek) || has(d.hrv)) && <OvernightHrv slots={slots} shown={shown} span={span} today={today} active={active} setActive={setActive} />}
         </div>
       )}
     </section>
@@ -108,16 +111,18 @@ interface CardProps {
 // ---- resting heart rate ----------------------------------------------------------
 
 function RestingHeartRate({ slots, shown, span, today, active, setActive }: CardProps) {
-  const days = shown.filter(d => has(d.restingHr))
+  // Only nights the watch recorded: without one, Garmin's resting heart rate comes from the waking hours and reads high.
+  const days = shown.filter(d => has(restingHrOf(d)))
+  const skipped = shown.filter(d => has(d.restingHr) && !has(restingHrOf(d))).length
   const last = days[days.length - 1]
-  const values = slots.map(s => mean(pick(s, d => d.restingHr)))
+  const values = slots.map(s => mean(pick(s, restingHrOf)))
   const known = values.filter(has)
   const avg = mean(days.map(d => d.restingHr!))
   const low = days.reduce<DayHealth | null>((m, d) => (!m || d.restingHr! < m.restingHr! ? d : m), null)
 
   let chart: ReactNode
   if (!known.length) {
-    chart = <p className="hc-none">No resting heart rate in the last {span}. Garmin works it out on days you wear your watch.</p>
+    chart = <p className="hc-none">No resting heart rate from a night with your watch on in the last {span}. Wear it to bed for a reading Runnering can use.</p>
   } else {
     // Clean ticks, four or five of them: every 5, 10 or 20 bpm depending on the spread.
     const min = Math.min(...known) - 2, max = Math.max(...known) + 2
@@ -141,7 +146,7 @@ function RestingHeartRate({ slots, shown, span, today, active, setActive }: Card
           const lows = pick(s, d => d.lowHr), highs = pick(s, d => d.highHr)
           const rows: TipRow[] = [{ value: `${Math.round(v)} bpm`, label: s.weekly ? 'resting, average' : 'resting', color: HEART }]
           if (lows.length && highs.length) rows.push({ value: `${Math.min(...lows)}–${Math.max(...highs)} bpm`, label: s.weekly ? 'low to high that week' : 'low to high that day' })
-          if (s.weekly) rows.push({ value: `${s.days.filter(d => has(d.restingHr)).length} days`, label: 'with a reading' })
+          if (s.weekly) rows.push({ value: `${s.days.filter(d => has(restingHrOf(d))).length} nights`, label: 'with a reading' })
           return { title: slotTitle(s), rows }
         }}
         marks={g => <HeartLine g={g} values={values} weekly={slots[0]?.weekly ?? false} active={active} />}
@@ -165,7 +170,12 @@ function RestingHeartRate({ slots, shown, span, today, active, setActive }: Card
         </div>
       )}
       {chart}
-      {last && <p className="hc-note muted">Beats per minute at rest. It tends to drop as fitness builds, and rises with fatigue, illness or poor sleep.</p>}
+      {(last || skipped > 0) && (
+        <p className="hc-note muted">
+          {last && 'Beats per minute at rest. It tends to drop as fitness builds, and rises with fatigue, illness or poor sleep. '}
+          {skipped > 0 && `${skipped === 1 ? 'One day' : `${skipped} days`} without the watch on overnight ${skipped === 1 ? 'is' : 'are'} left out: Garmin then works it out from your waking hours, which reads higher.`}
+        </p>
+      )}
       <DataTable
         rows={[...days].reverse()}
         head={['Day', 'Resting', 'Low', 'High']}
@@ -175,7 +185,7 @@ function RestingHeartRate({ slots, shown, span, today, active, setActive }: Card
   )
 }
 
-function HeartLine({ g, values, weekly, active }: { g: Geometry; values: (number | null)[]; weekly: boolean; active: number | null }) {
+function HeartLine({ g, values, weekly, active, color = HEART }: { g: Geometry; values: (number | null)[]; weekly: boolean; active: number | null; color?: string }) {
   // Join readings across a gap of a day or two (a week when weekly); a longer gap breaks the line.
   const maxGap = weekly ? 2 : 3
   const runs: number[][] = []
@@ -187,16 +197,95 @@ function HeartLine({ g, values, weekly, active }: { g: Geometry; values: (number
     prev = i
   })
   const lastI = values.reduce<number>((m, v, i) => (has(v) ? i : m), -1)
-  const dot = (i: number, r: number) => <circle key={`d${i}-${r}`} cx={g.x(i)} cy={g.y(values[i]!)} r={r} fill={HEART} stroke="var(--panel)" strokeWidth="2" />
+  const dot = (i: number, r: number) => <circle key={`d${i}-${r}`} cx={g.x(i)} cy={g.y(values[i]!)} r={r} fill={color} stroke="var(--panel)" strokeWidth="2" />
   return (
     <>
       {runs.filter(r => r.length > 1).map(r => (
-        <polyline key={r[0]} points={r.map(i => `${g.x(i)},${g.y(values[i]!)}`).join(' ')} fill="none" stroke={HEART} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+        <polyline key={r[0]} points={r.map(i => `${g.x(i)},${g.y(values[i]!)}`).join(' ')} fill="none" stroke={color} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
       ))}
       {runs.filter(r => r.length === 1).map(r => dot(r[0], 3.5))}
       {lastI >= 0 && lastI !== active && dot(lastI, 4)}
       {has(active) && has(values[active]) && dot(active, 5)}
     </>
+  )
+}
+
+// ---- overnight HRV -------------------------------------------------------------------
+
+/** The 7-day average of overnight HRV, the measure that says more than a single night (Plews et al. 2013). */
+function OvernightHrv({ slots, shown, span, today, active, setActive }: CardProps) {
+  const nights = shown.filter(d => has(d.hrvWeek) || has(d.hrv))
+  const last = [...shown].reverse().find(d => has(d.hrv) || has(d.hrvWeek))
+  // Garmin gives a 7-day average only once it has learned your baseline. Until then the chart
+  // shows single nights, which the plan's checks don't use.
+  const weekAvg = slots.map(s => mean(pick(s, d => d.hrvWeek ?? null)))
+  const useWeek = weekAvg.some(has)
+  const values = useWeek ? weekAvg : slots.map(s => mean(pick(s, d => d.hrv ?? null)))
+  const known = values.filter(has)
+  const low = last?.hrvLow ?? null
+  const high = last?.hrvHigh ?? null
+  const below = !!(last && has(last.hrvWeek) && has(low) && last.hrvWeek! < low)
+
+  let chart: ReactNode
+  if (!known.length) {
+    chart = <p className="hc-none">No overnight HRV in the last {span}. It comes from nights with your watch on.</p>
+  } else {
+    const lo = Math.floor((Math.min(...known, low ?? Infinity) - 5) / 10) * 10
+    const hi = Math.ceil((Math.max(...known, high ?? -Infinity) + 5) / 10) * 10
+    const step = hi - lo <= 40 ? 10 : 20
+    const ticks = Array.from({ length: Math.floor((hi - lo) / step) + 1 }, (_, i) => lo + i * step)
+    chart = (
+      <Plot
+        slots={slots}
+        domain={[lo, hi]}
+        ticks={ticks}
+        values={values}
+        active={active}
+        setActive={setActive}
+        label={`${useWeek ? '7-day average of overnight HRV' : 'Overnight HRV, night by night,'} over the last ${span}, from ${Math.min(...known).toFixed(0)} to ${Math.max(...known).toFixed(0)} milliseconds.`}
+        tip={i => {
+          const s = slots[i]
+          const v = values[i]
+          if (!has(v)) return null
+          const nightLabel = s.weekly ? 'nights, average' : 'that night'
+          if (!useWeek) return { title: slotTitle(s), rows: [{ value: `${Math.round(v)} ms`, label: nightLabel, color: HRV }] }
+          const rows: TipRow[] = [{ value: `${Math.round(v)} ms`, label: '7-day average', color: HRV }]
+          const night = mean(pick(s, d => d.hrv ?? null))
+          if (has(night)) rows.push({ value: `${Math.round(night)} ms`, label: nightLabel })
+          return { title: slotTitle(s), rows }
+        }}
+        marks={g => <HeartLine g={g} values={values} weekly={slots[0]?.weekly ?? false} active={active} color={HRV} />}
+      />
+    )
+  }
+
+  return (
+    <section className="card hc" aria-labelledby="hc-hrv">
+      <h3 id="hc-hrv" className="card-title"><span className="dot" style={{ ['--c' as string]: HRV }} />Overnight HRV</h3>
+      {last && (
+        <div className="hc-figures">
+          <div>
+            <div className="big">{last.hrvWeek ?? last.hrv}<small>ms</small></div>
+            <p className="muted">{has(last.hrvWeek) ? '7-day average' : 'Last night'}, {whenText(last.date, today).toLowerCase()}</p>
+          </div>
+          <dl className="hc-stats">
+            {has(last.hrv) && <div><dt>Last night</dt><dd className="num">{last.hrv}</dd></div>}
+            {has(low) && <div><dt>Your normal</dt><dd className="num">{low}{has(high) ? `–${high}` : '+'}</dd></div>}
+          </dl>
+        </div>
+      )}
+      {chart}
+      <p className="hc-note muted">
+        Heart rate variability while you sleep, in milliseconds. The plan watches the 7-day average rather than single nights, which vary a lot (Plews et al. 2013).
+        {below ? ' It is below your normal range, which can mean fatigue, illness or poor sleep.' : ''}
+        {!useWeek && known.length ? ' Garmin hasn\'t given a 7-day average yet. It starts once Garmin has learned your baseline, which usually takes about 3 weeks of nights with the watch on. Until then this shows single nights, and the plan doesn\'t use them.' : ''}
+      </p>
+      <DataTable
+        rows={[...nights].reverse()}
+        head={['Day', '7-day', 'Night', 'Normal']}
+        cells={d => [fmtDate(parseDay(d.date), 'medium'), d.hrvWeek ?? '–', d.hrv ?? '–', has(d.hrvLow) ? `${d.hrvLow}–${d.hrvHigh ?? ''}` : '–']}
+      />
+    </section>
   )
 }
 

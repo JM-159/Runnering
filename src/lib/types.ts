@@ -79,6 +79,15 @@ export interface DayHealth {
   /** Garmin's label for the score: EXCELLENT, GOOD, FAIR or POOR. */
   sleepQuality: string | null
   sleepSec: number | null
+  /** Last night's average HRV in ms. Missing in days synced before HRV was. */
+  hrv?: number | null
+  /** The 7-day average of nightly HRV, in ms. */
+  hrvWeek?: number | null
+  /** Garmin's normal range for this runner (its balanced baseline), in ms. */
+  hrvLow?: number | null
+  hrvHigh?: number | null
+  /** Garmin's label: BALANCED, UNBALANCED, LOW or POOR. */
+  hrvStatus?: string | null
 }
 
 export interface Race {
@@ -103,6 +112,8 @@ export interface PlannedRun {
   id: string
   date: string // YYYY-MM-DD
   kind: SessionKind
+  /** The session's own name when it says more than its kind, e.g. "Threshold run" or "5 km time trial". */
+  name?: string
   /** 0 for a strength session. */
   distanceKm: number
   note: string
@@ -123,6 +134,28 @@ export interface PlannedRun {
 
 export type Intensity = 'easy' | 'balanced' | 'push'
 
+/** How the runner felt after a run. Every answer is optional: soreness and tiredness 0–3, pain 0–2. */
+export interface CheckIn {
+  /** The run's day, YYYY-MM-DD. */
+  date: string
+  /** None, mild, sore, very sore. */
+  soreness?: 0 | 1 | 2 | 3
+  /** Fresh, normal, tired, very tired. */
+  tiredness?: 0 | 1 | 2 | 3
+  /** None, a niggle, pain. */
+  pain?: 0 | 1 | 2
+  /** Where the pain or niggle is, when there is one. */
+  where?: string
+}
+
+export const SORENESS_WORDS = ['None', 'Mild', 'Sore', 'Very sore'] as const
+export const TIREDNESS_WORDS = ['Fresh', 'Normal', 'Tired', 'Very tired'] as const
+export const PAIN_WORDS = ['None', 'Niggle', 'Pain'] as const
+export const PAIN_PLACES = ['Foot', 'Ankle', 'Calf', 'Shin', 'Knee', 'Thigh', 'Hip', 'Back', 'Other'] as const
+
+/** How big a share of the week a long run may grow to: 35%, 40% or 45% with 4 or more training days. */
+export type LongRuns = 'shorter' | 'standard' | 'longer'
+
 /** What the runner picked when setting up a training plan. */
 export interface PlanSettings {
   methodId: string
@@ -137,6 +170,8 @@ export interface PlanSettings {
   strength?: boolean
   /** A running injury in the 12 months before the plan was set up. Missing in settings saved before it existed. */
   injured?: boolean
+  /** How big a share of the week long runs may be. Missing means standard. */
+  longRuns?: LongRuns
 }
 
 export type WeekKind = 'build' | 'hold' | 'cutback' | 'taper' | 'race' | 'recovery'
@@ -189,6 +224,9 @@ export const KIND_LABEL: Record<RunKind, string> = {
 }
 
 export const SESSION_LABEL: Record<SessionKind, string> = { ...KIND_LABEL, strength: 'Strength' }
+
+/** What to call a planned session: its own name when it has one, otherwise its kind. */
+export const sessionName = (p: Pick<PlannedRun, 'kind' | 'name'>) => p.name ?? SESSION_LABEL[p.kind]
 
 export const EFFORTS: { key: EffortKey; label: string; km: number }[] = [
   { key: '1k', label: '1 km', km: 1 },

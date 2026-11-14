@@ -3,7 +3,7 @@ import { ArrowDown, ArrowUp, ArrowUpRight, CalendarDays, ChevronLeft, ChevronRig
 import { addDays, dayKey, daysBetween, fmtClock, fmtDate, fmtDist, fmtDuration, fmtPace, fmtSpan, parseDay, startOfWeek, unit } from '../lib/format'
 import { fitness, hrZones, lastDays, monthBuckets, paceOf, records, sum, totalPace } from '../lib/stats'
 import { uid, useStore } from '../lib/store'
-import { KIND_LABEL, SESSION_LABEL, distanceName, type PlannedRun, type Race, type Run, type RunKind } from '../lib/types'
+import { KIND_LABEL, distanceName, sessionName, type PlannedRun, type Race, type Run, type RunKind } from '../lib/types'
 import { effortWord } from '../lib/plan'
 import { AddRunModal, Field, KIND_COLOR, KINDS, Modal, SyncButton, SyncStatus } from '../components/ui'
 import HealthCharts from '../components/HealthCharts'
@@ -162,9 +162,9 @@ export default function Dashboard() {
                         <div key={p.id} className={`day-plan k-${p.kind}`} title={planTip(p) || undefined}>
                           {p.kind === 'strength'
                             ? <><b>Strength</b>Lifts and jumps</>
-                            : <><b className="num">{km(p.distanceKm)}</b>{SESSION_LABEL[p.kind]}</>}
+                            : <><b className="num">{km(p.distanceKm)}</b>{sessionName(p)}</>}
                           {p.paceLo && p.paceHi && <small className="num">{fmtPace(p.paceLo)}–{fmtPace(p.paceHi)}</small>}
-                          <button aria-label={`Remove planned ${SESSION_LABEL[p.kind].toLowerCase()}`} onClick={() => update({ planned: planned.filter(x => x.id !== p.id) })}><X size={14} /></button>
+                          <button aria-label={`Remove planned ${sessionName(p).toLowerCase()}`} onClick={() => update({ planned: planned.filter(x => x.id !== p.id) })}><X size={14} /></button>
                         </div>
                       ))}
                       {isToday || future
@@ -282,7 +282,7 @@ function NextRun({ next, today }: { next?: PlannedRun; today: Date }) {
       </div>
       {next ? (
         <div>
-          <p className="next-title num">{SESSION_LABEL[next.kind]}, {km(next.distanceKm)}</p>
+          <p className="next-title num">{sessionName(next)}, {km(next.distanceKm)}</p>
           {next.note && <p>{next.note.split('. ')[0].replace(/\.$/, '')}.</p>}
         </div>
       ) : (
@@ -498,7 +498,7 @@ function MonthCalendar() {
     let cls = ''
     let what = 'no session'
     if (filter !== 'strength' && ran.length) { cls = 'ran'; what = `ran ${km(sum(ran, r => r.distanceKm))}` }
-    else if (filter !== 'strength' && run) { cls = 'planned'; what = `${SESSION_LABEL[run.kind].toLowerCase()} planned` }
+    else if (filter !== 'strength' && run) { cls = 'planned'; what = `${sessionName(run).toLowerCase()} planned` }
     else if (filter !== 'runs' && strength) { cls = filter === 'strength' ? 'planned' : 'strength'; what = 'strength' }
     if (key === todayKey) { cls += ' today'; what = `today, ${what}` }
     cells.push({ key, day: d, cls, label: `${fmtDate(date, 'medium')}, ${what}` })

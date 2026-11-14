@@ -1,6 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Calendar, Check, Clock, Flag, MapPin, Pencil, Plus, Trash2 } from 'lucide-react'
 import { dayKey, daysBetween, fmtClock, fmtDate, fmtDist, fmtDuration, fmtPace, parseDay, parseDuration, unit, weeksApart } from '../lib/format'
+import { checkSessions, marathonPaceStruggles } from '../lib/check'
+import { findMethod } from '../lib/method'
+import { READINESS_SOURCE, goalAdvice, raceReadiness, rangeText, roughTime, weeklyText, type Readiness } from '../lib/readiness'
 import { records } from '../lib/stats'
 import { uid, useStore } from '../lib/store'
 import { EFFORTS, RACE_DISTANCES, distanceName, type Race } from '../lib/types'
@@ -17,7 +20,24 @@ const PRIORITY = {
 }
 
 export default function Races() {
-  const { today, races, runs, saveRace, removeRace } = useStore()
+  const { today, races, runs, saveRace, removeRace, plan, planned, health, profile, sessionRating, checkDismissed, update } = useStore()
+  const [goalNote, setGoalNote] = useState<string | null>(null)
+  // Marathon-pace long runs that went harder than planned, for the marathon range.
+  const struggles = useMemo(() => {
+    if (!plan) return 0
+    const c = { planId: plan.id, planned, runs, health, profile, today, method: findMethod(plan.methodId), rating: sessionRating ?? {} }
+    return marathonPaceStruggles(checkSessions(c), today)
+  }, [plan, planned, runs, health, profile, today, sessionRating])
+  /** The realistic range for a race: for the plan's goal race, with the plan's weekly distance. */
+  const readyFor = (race: Race): Readiness | null => {
+    let planWeeklyKm: number | undefined
+    if (plan && plan.raceId === race.id) {
+      const pre = plan.weeks.filter(w => w.kind !== 'taper' && w.kind !== 'race').slice(-12)
+      if (pre.length) planWeeklyKm = pre.reduce((a, w) => a + w.targetKm, 0) / pre.length
+    }
+    return raceReadiness(race, { runs, races, today, planWeeklyKm, marathonPaceStruggles: struggles })
+  }
+  const setAside = new Set(checkDismissed ?? [])
   const [editing, setEditing] = useState<Race | 'new' | null>(null)
   const [finishing, setFinishing] = useState<Race | null>(null)
   // The season line's width in pixels, to tell whether two race names would collide.
@@ -135,6 +155,9 @@ export default function Races() {
             const prev = previous(next)
             const best = bestFor(next.distanceKm)
             const p = PRIORITY[next.priority]
+            const ready = readyFor(next)
+            const advice = ready ? goalAdvice(next, ready, struggles) : null
+            const adviceKey = `goal-${next.id}-${next.goalSec ?? 0}`
             return (
               <section className="card next-race" style={{ marginTop: 22 }}>
                 <div>
@@ -160,6 +183,13 @@ export default function Races() {
                       <div className="big row"><span className="prio" style={{ ['--c' as string]: p.color }}>{next.priority}</span>{p.name}</div>
                       <p>{p.note}</p>
                     </div>
+                    {ready && (
+                      <div>
+                        <div className="label">Realistic</div>
+                        <div className="big num">{roughTime(ready.mid)}</div>
+                        <p className="num">{ready.high - ready.low >= 30 ? `${roughTime(ready.low)}–${roughTime(ready.high)}` : `${fmtPace(ready.mid / next.distanceKm)}/${unit()}`}</p>
+                      </div>
+                    )}
                     {prev && (
                       <div>
                         <div className="label">Since last race</div>
@@ -168,6 +198,16 @@ export default function Races() {
                       </div>
                     )}
                   </div>
+                  {ready && (
+                    <ReadyNote
+                      race={next}
+                      ready={ready}
+                      advice={advice && !setAside.has(adviceKey) ? advice : null}
+                      note={goalNote}
+                      onUse={sec => { saveRace({ ...next, goalSec: sec }); setGoalNote(`Your goal is now ${fmtDuration(sec)}. Rebuild your training plan to use it in race-pace sessions and race-week notes.`) }}
+                      onKeep={() => update({ checkDismissed: [...(checkDismissed ?? []), adviceKey].slice(-40) })}
+                    />
+                  )}
                 </div>
                 <div className="days-go">
                   <div><b className="num">{daysBetween(today, d)}</b><span className="soft">days to go</span></div>
@@ -198,6 +238,10 @@ export default function Races() {
                       <div className="label">Goal</div>
                       <div className="big num">{r.goalSec ? fmtDuration(r.goalSec) : '–'}</div>
                       {r.goalSec && <p className="muted num" style={{ fontSize: 13 }}>{fmtPace(r.goalSec / r.distanceKm)}/{unit()}</p>}
+                      {(() => {
+                        const ready = readyFor(r)
+                        return ready && <p className="muted num" style={{ fontSize: 13 }}>Realistic {roughTime(ready.mid)}</p>
+                      })()}
                     </div>
                     <div className="right">
                       <div className="big num">{Math.abs(days)}</div>
@@ -246,6 +290,39 @@ export default function Races() {
       {editing && <RaceModal race={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSave={saveRace} />}
       {finishing && <ResultModal race={finishing} onClose={() => setFinishing(null)} onSave={saveRace} />}
     </>
+  )
+}
+
+/** Where the realistic time comes from, and an offer to change a goal that is outside it. */
+function ReadyNote({ race, ready, advice, note, onUse, onKeep }: {
+  race: Race
+  ready: Readiness
+  advice: ReturnType<typeof goalAdvice>
+  note: string | null
+  onUse: (sec: number) => void
+  onKeep: () => void
+}) {
+  const weekly = ready.weekly ? ` and ${weeklyText(ready)}` : ''
+  return (
+    <div className="race-ready">
+      <p>
+        Realistic: {rangeText(ready)}, from {ready.basis}{weekly} ({READINESS_SOURCE}). {ready.notes.join(' ')}
+      </p>
+      {advice && (
+        <div className="race-advice">
+          <p>
+            {advice.kind === 'ahead'
+              ? `Your goal of ${fmtDuration(race.goalSec!)} is faster than that range. A goal of ${fmtDuration(advice.suggestSec)} gives you a pace you can hold.`
+              : `Your goal of ${fmtDuration(race.goalSec!)} is slower than that range, so you may be able to aim for about ${fmtDuration(advice.suggestSec)}.`}
+          </p>
+          <div className="row wrap">
+            <button className="btn small primary" onClick={() => onUse(advice.suggestSec)}>Use {fmtDuration(advice.suggestSec)} as my goal</button>
+            <button className="btn small" onClick={onKeep}>Keep my goal</button>
+          </div>
+        </div>
+      )}
+      {note && <p role="status">{note}</p>}
+    </div>
   )
 }
 

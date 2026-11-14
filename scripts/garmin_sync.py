@@ -1,4 +1,4 @@
-"""Sync runs, races, profile details, daily heart rate and sleep from Garmin Connect into data/garmin.json.
+"""Sync runs, races, profile details, daily heart rate, sleep and overnight HRV from Garmin Connect into data/garmin.json.
 
 The Runnering dev server runs this when you press Sync. It signs in with the token
 that garmin-mcp-auth saved (~/.garminconnect, or $GARMINTOKENS), so it never
@@ -367,8 +367,49 @@ def whole(value: Any) -> int | None:
     return round(n) if n is not None else None
 
 
+HRV_FIELDS = ("hrv", "hrvWeek", "hrvLow", "hrvHigh", "hrvStatus")
+
+
+def fetch_hrv(garmin, start: dt.date, end: dt.date) -> dict[str, dict] | None:
+    """Overnight HRV by day: last night's average, the 7-day average, the runner's normal range
+    (Garmin's balanced baseline) and Garmin's status. None when Garmin couldn't be asked."""
+    rows = None
+    try:
+        data = garmin.get_hrv_data_range(start.isoformat(), end.isoformat())
+        if isinstance(data, dict):
+            rows = data.get("hrvSummaries")
+    except Exception:  # noqa: BLE001 - an older endpoint or library: ask day by day below
+        rows = None
+    if rows is None:
+        rows = []
+        day = start
+        try:
+            while day <= end:
+                one = garmin.get_hrv_data(day.isoformat()) or {}
+                if isinstance(one, dict) and one.get("hrvSummary"):
+                    rows.append(one["hrvSummary"])
+                day += dt.timedelta(days=1)
+                time.sleep(0.1)
+        except Exception:  # noqa: BLE001 - HRV is extra: keep what was saved before
+            return None
+    out: dict[str, dict] = {}
+    for row in rows or []:
+        if not isinstance(row, dict) or not row.get("calendarDate"):
+            continue
+        base = row.get("baseline") or {}
+        out[row["calendarDate"]] = {
+            "hrv": whole(row.get("lastNightAvg")),
+            "hrvWeek": whole(row.get("weeklyAvg")),
+            "hrvLow": whole(base.get("balancedLow")),
+            "hrvHigh": whole(base.get("balancedUpper")),
+            "hrvStatus": row.get("status") or None,  # BALANCED, UNBALANCED, LOW, POOR, or NONE while Garmin learns the baseline
+        }
+    return out
+
+
 def fetch_health(garmin, existing: list[dict], today: dt.date, full: bool) -> tuple[list[dict], str]:
-    """One entry per day: resting, low and high heart rate, and the sleep that ended that morning.
+    """One entry per day: resting, low and high heart rate, the sleep that ended that morning,
+    and that night's HRV.
 
     Days before the window read here are kept from earlier syncs. Inside it,
     Garmin is the truth, so a day Garmin no longer has is dropped. Returns the
@@ -384,6 +425,8 @@ def fetch_health(garmin, existing: list[dict], today: dt.date, full: bool) -> tu
         first = max(oldest, min(today - dt.timedelta(days=HEALTH_DAYS_AGAIN - 1), latest))
     heart: dict[str, dict] = {}
     sleep: dict[str, dict] = {}
+    hrv: dict[str, dict] = {}
+    hrv_ok = True
     start = first
     while start <= today:
         end = min(start + dt.timedelta(days=HEALTH_CHUNK_DAYS - 1), today)
@@ -396,12 +439,20 @@ def fetch_health(garmin, existing: list[dict], today: dt.date, full: bool) -> tu
                     sleep[row["calendarDate"]] = row.get("values") or {}
         except Exception as err:  # noqa: BLE001 - classified for the user; earlier days are kept
             raise classify_error(err) from err
+        nights = fetch_hrv(garmin, start, end) if hrv_ok else None
+        if nights is None:
+            hrv_ok = False
+        else:
+            hrv.update(nights)
         start = end + dt.timedelta(days=1)
         time.sleep(0.2)
 
+    before = dict(days)
     days = {k: v for k, v in days.items() if k < first.isoformat()}
-    for date in sorted(set(heart) | set(sleep)):
+    for date in sorted(set(heart) | set(sleep) | set(hrv)):
         h, s = heart.get(date, {}), sleep.get(date, {})
+        # When HRV couldn't be read this time, keep what an earlier sync saved.
+        v = hrv.get(date, {}) if hrv_ok else {k: before.get(date, {}).get(k) for k in HRV_FIELDS}
         day = {
             "date": date,
             "restingHr": whole(h.get("restingHR")),
@@ -410,8 +461,9 @@ def fetch_health(garmin, existing: list[dict], today: dt.date, full: bool) -> tu
             "sleepScore": whole(s.get("sleepScore")),
             "sleepQuality": s.get("sleepScoreQuality") or None,  # EXCELLENT, GOOD, FAIR or POOR
             "sleepSec": whole(s.get("totalSleepTimeInSeconds")),
+            **{k: v.get(k) for k in HRV_FIELDS},
         }
-        if any(day[k] is not None for k in ("restingHr", "lowHr", "highHr", "sleepScore", "sleepSec")):
+        if any(day[k] is not None for k in ("restingHr", "lowHr", "highHr", "sleepScore", "sleepSec", "hrv")):
             days[date] = day
     return sorted(days.values(), key=lambda d: d["date"]), first.isoformat()
 
@@ -512,8 +564,16 @@ def health_row(day: dict, synced_at: str) -> dict:
         "sleep_score": day.get("sleepScore"),
         "sleep_quality": day.get("sleepQuality"),
         "sleep_sec": day.get("sleepSec"),
+        "hrv": day.get("hrv"),
+        "hrv_week": day.get("hrvWeek"),
+        "hrv_low": day.get("hrvLow"),
+        "hrv_high": day.get("hrvHigh"),
+        "hrv_status": day.get("hrvStatus"),
         "synced_at": synced_at,
     }
+
+
+HRV_COLUMNS = ("hrv", "hrv_week", "hrv_low", "hrv_high", "hrv_status")
 
 
 def profile_row(profile: dict, synced_at: str) -> dict | None:
@@ -605,7 +665,14 @@ def push_to_supabase(
     if me:
         db.upsert("profile", [me])
     health_rows = [health_row(d, synced_at) for d in health]
-    db.upsert("daily_health", health_rows, key="day")
+    try:
+        db.upsert("daily_health", health_rows, key="day")
+    except SyncError as err:
+        # A daily_health table from before HRV was synced has no columns for it: save the rest.
+        if "hrv" not in err.message:
+            raise
+        health_rows = [{k: v for k, v in row.items() if k not in HRV_COLUMNS} for row in health_rows]
+        db.upsert("daily_health", health_rows, key="day")
     # Inside the window just read, Garmin is the truth: a day it no longer has goes here too.
     # Older days stay, so Supabase keeps them even if this PC's copy is ever started over.
     window = [row["day"] for row in health_rows if health_from and row["day"] >= health_from]

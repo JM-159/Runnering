@@ -289,6 +289,13 @@ a.day-run:hover { background: #2a2c26; }
 .plan-rate { display: flex; flex-direction: column; gap: 8px; }
 .plan-rate > span { color: var(--muted); font-size: 13px; }
 .plan-rate small { font-size: 12.5px; }
+.checkin { margin: 12px 0 0; font-size: 13.5px; }
+.checkin.open { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--r-md); }
+.checkin-row { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 12px; align-items: center; }
+.checkin-row > span { color: var(--muted); font-size: 13px; }
+.checkin .seg.small button { height: 32px; font-size: 13px; }
+.detail .checkin { margin: 0 0 18px; }
+@media (max-width: 560px) { .checkin-row { grid-template-columns: 1fr; gap: 6px; } }
 .seg.rating { background: transparent; border: 0; padding: 0; gap: 4px; flex-wrap: wrap; }
 .seg.rating button { flex: 1 0 26px; min-width: 0; height: 32px; padding: 0; font-size: 12px; font-weight: 600; border: 1.5px dashed rgba(16, 17, 14, 0.45); color: var(--ink); }
 .seg.rating button[aria-pressed='true'] { border: 1.5px solid var(--ink); }
@@ -506,6 +513,12 @@ a.pb-main:hover { background: var(--panel-2); }
 .note > svg { flex: none; color: var(--c); margin-top: 2px; }
 .note p { color: var(--soft); font-size: 14px; margin-top: 4px; max-width: 78ch; }
 .three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; margin-top: 18px; }
+.eh-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 28px; margin-top: 14px; }
+.eh-grid .label { margin-bottom: 4px; }
+.eh-grid .big { margin: 12px 0 6px; }
+.easy-hard .zone { grid-template-columns: 110px minmax(0, 1fr) 60px 40px; }
+.eh-note { font-size: 13px; margin-top: 14px; }
+@media (max-width: 760px) { .eh-grid { grid-template-columns: 1fr; gap: 18px; } }
 .three .big { margin: 12px 0 8px; }
 .three p { color: var(--muted); font-size: 14px; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 18px; }
@@ -578,6 +591,10 @@ svg.chart text { fill: var(--muted); font-size: 11px; font-family: inherit; }
 .next-race h2 { font-size: 32px; font-weight: 600; letter-spacing: -0.03em; margin: 18px 0 10px; }
 .race-facts { display: flex; flex-wrap: wrap; gap: 0; margin-top: 24px; padding-top: 22px; border-top: 1px solid var(--line); }
 .race-facts > div { padding: 0 36px; border-left: 1px solid var(--line); }
+.race-ready { margin-top: 20px; max-width: 760px; font-size: 14px; line-height: 1.55; color: var(--soft, inherit); }
+.race-ready > p + p, .race-ready > div + p { margin-top: 10px; }
+.race-advice { margin-top: 14px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--r-md); }
+.race-advice p { margin-bottom: 12px; }
 .race-facts > div:first-child { padding-left: 0; border-left: 0; }
 .race-facts .big { font-size: 24px; margin: 10px 0 6px; }
 .race-facts p { font-size: 13px; color: var(--muted); max-width: 26ch; }

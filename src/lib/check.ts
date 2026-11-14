@@ -9,11 +9,11 @@
 // (Foster et al. 2001) fills that gap. One session never changes your paces:
 // that takes a pattern, or a time trial.
 
-import { addDays, dayKey, daysBetween, fmtDist, fmtPace, parseDay, unit } from './format'
+import { addDays, dayKey, daysBetween, fmtDate, fmtDist, fmtPace, parseDay, unit } from './format'
 import type { TrainingMethod } from './method'
-import { easeSession, isHard, pastWeekStrain, usualRestingHr, type PlanFitness } from './plan'
+import { easeSession, hrvBelowRange, hrvText, isHard, pastWeekStrain, restingHrOf, usualRestingHr, type PlanFitness } from './plan'
 import { hrZones, sum } from './stats'
-import type { DayHealth, PlannedRun, Profile, Run, SessionKind } from './types'
+import type { CheckIn, DayHealth, PlannedRun, Profile, Race, Run, SessionKind } from './types'
 
 /** Beats per minute an easy run's average may go over its zone before it counts. */
 const HR_LEEWAY = 2
@@ -92,7 +92,18 @@ export interface CheckContext {
   method: TrainingMethod
   /** Each rated run's 0–10 rating, by run id. */
   rating: Record<string, number>
+  /** How the runner felt after runs they chose to log, by run id. */
+  checkIns?: Record<string, CheckIn>
+  /** Races, for recovery after a finished one. */
+  races?: Race[]
 }
+
+/** Check-ins on runs from `from` on (YYYY-MM-DD), newest first. */
+function checkInsFrom(c: CheckContext, from: string): CheckIn[] {
+  return Object.values(c.checkIns ?? {}).filter(ci => ci.date >= from && ci.date <= dayKey(c.today)).sort((a, b) => (a.date < b.date ? 1 : -1))
+}
+/** Tired or very tired, or sore or very sore. */
+const worn = (ci: CheckIn) => (ci.tiredness ?? 0) >= 2 || (ci.soreness ?? 0) >= 2
 
 export interface SessionCheck {
   planned: PlannedRun
@@ -119,6 +130,12 @@ export interface SessionCheck {
 
 const tooHard = (c: SessionCheck) => c.hrHigh || c.feel === 'harder'
 
+/** Marathon-pace long runs in the 6 weeks before `today` that went harder than planned with no clear cause. */
+export function marathonPaceStruggles(checks: SessionCheck[], today: Date): number {
+  const from = dayKey(addDays(today, -42))
+  return checks.filter(c => c.planned.kind === 'long' && (c.planned.workKm ?? 0) > 0 && c.planned.date >= from && tooHard(c) && !c.causes.length).length
+}
+
 function zonesOf(profile: Profile) {
   return profile.maxHr > profile.restingHr ? hrZones(profile) : null
 }
@@ -130,8 +147,9 @@ function causesFor(run: Run, c: CheckContext): string[] {
   const day = c.health.find(d => d.date === date)
   if (day?.sleepScore != null && day.sleepScore < c.method.readiness.sleepBelow) out.push(`your sleep score that morning was ${day.sleepScore}`)
   const usual = usualRestingHr(c.health, parseDay(date))
-  if (day?.restingHr != null && usual != null && day.restingHr - usual >= c.method.readiness.restingHrAbove) {
-    out.push(`your resting heart rate was ${Math.round(day.restingHr - usual)} bpm above usual`)
+  const rest = restingHrOf(day)
+  if (rest != null && usual != null && rest - usual >= c.method.readiness.restingHrAbove) {
+    out.push(`your resting heart rate was ${Math.round(rest - usual)} bpm above usual`)
   }
   return out
 }
@@ -400,16 +418,103 @@ export function easyPaceCheck(c: CheckContext): EasyPace | null {
 export function fatigueAdvice(c: CheckContext): Advice | null {
   const zones = zonesOf(c.profile)
   const strain = pastWeekStrain(c.health, addDays(c.today, 1), c.method)
-  if (!zones || !strain) return null
-  const z2 = zones[1]
   const weekAgo = dayKey(addDays(c.today, -6))
-  const high = c.runs.filter(r => isEasyKind(r.kind) && r.avgHr != null && r.start.slice(0, 10) >= weekAgo && r.avgHr > z2.hi + HR_LEEWAY)
-  if (high.length < 2) return null
+  const z2 = zones?.[1]
+  const high = z2 ? c.runs.filter(r => isEasyKind(r.kind) && r.avgHr != null && r.start.slice(0, 10) >= weekAgo && r.avgHr > z2.hi + HR_LEEWAY) : []
+  // Tired or sore in 2 of your last 3 check-ins this past week.
+  const logged = checkInsFrom(c, weekAgo).slice(0, 3)
+  const feltWorn = logged.filter(worn).length >= 2
+  const signs = [
+    high.length >= 2 && z2 ? `${high.length} of your easy runs this past week averaged above ${z2.hi} bpm` : null,
+    strain,
+    feltWorn ? 'you logged feeling tired or sore after most of your recent runs' : null,
+  ].filter((x): x is string => !!x)
+  if (signs.length < 2) return null
   return {
-    level: 'adjust', key: `fatigue:${high.map(r => r.id).sort().join(',')}`,
+    level: 'adjust', key: `fatigue:${[...high.map(r => r.id), ...logged.filter(worn).map(ci => ci.date)].sort().join(',')}:${strain ? 1 : 0}`,
     title: 'Signs of fatigue',
-    text: `${high.length} of your easy runs this past week averaged above ${z2.hi} bpm, and ${strain}. Make the next 4 days easy: hard sessions and long runs become shorter easy runs. Then carry on with the plan.`,
+    text: `${capital(andList(signs))}. Make the next 4 days easy: hard sessions and long runs become shorter easy runs. Then carry on with the plan.`,
     action: { kind: 'ease', days: 4, label: 'Make the next 4 days easy' },
+  }
+}
+
+/** Pain logged in a check-in in the last 3 days: ease off, and see a physio if it's more than a niggle or keeps coming back. */
+export function painAdvice(c: CheckContext): Advice | null {
+  const recent = checkInsFrom(c, dayKey(addDays(c.today, -2))).filter(ci => (ci.pain ?? 0) > 0)
+  const latest = recent[0]
+  if (!latest) return null
+  const where = latest.where ? ` in your ${latest.where}` : ''
+  const week = checkInsFrom(c, dayKey(addDays(c.today, -6))).filter(ci => (ci.pain ?? 0) > 0)
+  const serious = latest.pain === 2 || week.length >= 2
+  return {
+    level: 'adjust', key: `pain:${latest.date}:${latest.pain}:${latest.where ?? ''}`,
+    title: latest.pain === 2 ? 'Pain after running' : week.length >= 2 ? 'A niggle that keeps coming back' : 'A niggle after running',
+    text: serious
+      ? `You logged ${latest.pain === 2 ? 'pain' : 'a niggle'}${where}${week.length >= 2 ? ` after ${week.length} runs this week` : ''}. Make the next 3 days easy, and stop any run that makes it worse. Pain that is sharp, makes you change your stride or lasts more than a few days is worth showing to a physiotherapist or doctor before you train hard again. This is a precaution, not from the studies.`
+      : `You logged a niggle${where}. Make the next 3 days easy so it can settle, and stop any run that makes it worse. If it turns into pain, changes your stride or lasts more than a few days, see a physiotherapist. This is a precaution, not from the studies.`,
+    action: { kind: 'ease', days: 3, label: 'Make the next 3 days easy' },
+  }
+}
+
+/** Days after a race before the first hard session is checked: earlier, everything is still meant to be easy. */
+const RECOVERY_FROM_DAYS = 3
+/** How far back a finished race counts for the recovery check. */
+const RECOVERY_WINDOW_DAYS = 28
+
+const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length
+
+/**
+ * Before the first hard session after a race: whether you look recovered. The plan's easy weeks
+ * after a race are the least it gives you. Two or more signs that you haven't recovered, or any
+ * pain, offer another easy week. These are precautions, not from the studies.
+ */
+export function recoveryAdvice(c: CheckContext): Advice | null {
+  const todayKey = dayKey(c.today)
+  const from = dayKey(addDays(c.today, -RECOVERY_WINDOW_DAYS))
+  const raced = (c.races ?? []).filter(r => r.status === 'completed' && r.date >= from && r.date < todayKey).sort((a, b) => (a.date < b.date ? 1 : -1))[0]
+  if (!raced || daysBetween(parseDay(raced.date), c.today) < RECOVERY_FROM_DAYS) return null
+  // Only when a hard session, or a long run with faster running, comes in the next 3 days: the first since the race.
+  const isQuality = (p: PlannedRun) => isHard(p.kind) || (p.kind === 'long' && (p.workKm ?? 0) > 0)
+  const mine = c.planned.filter(p => p.planId === c.planId)
+  const next = mine.filter(p => isQuality(p) && p.date >= todayKey && p.date <= dayKey(addDays(c.today, 3))).sort((a, b) => (a.date < b.date ? -1 : 1))[0]
+  if (!next || mine.some(p => isQuality(p) && p.date > raced.date && p.date < next.date)) return null
+
+  const after = dayKey(addDays(parseDay(raced.date), 1))
+  const signs: string[] = []
+  const usual = usualRestingHr(c.health, parseDay(raced.date))
+  const rests = c.health.filter(d => d.date >= after && d.date <= todayKey).map(restingHrOf).filter((x): x is number => x != null).slice(-3)
+  if (usual != null && rests.length >= 2 && mean(rests) - usual >= c.method.readiness.restingHrAbove) {
+    signs.push(`your resting heart rate is still about ${Math.round(mean(rests) - usual)} bpm above usual`)
+  }
+  const hrv = hrvBelowRange(c.health, after, todayKey)
+  if (hrv) signs.push(hrvText(hrv))
+  const sleeps = c.health.filter(d => d.date >= after && d.date <= todayKey && d.sleepScore != null).map(d => d.sleepScore!)
+  if (sleeps.length >= 3 && mean(sleeps) < c.method.readiness.sleepBelow) signs.push(`your sleep score has averaged ${Math.round(mean(sleeps))} since the race`)
+  const z2 = zonesOf(c.profile)?.[1]
+  const highEasy = z2 ? c.runs.filter(r => isEasyKind(r.kind) && r.avgHr != null && r.start.slice(0, 10) >= after && r.avgHr > z2.hi + HR_LEEWAY) : []
+  if (z2 && highEasy.length >= 2) signs.push(`${highEasy.length} easy runs since the race averaged above ${z2.hi} bpm`)
+  const logged = checkInsFrom(c, after)
+  if (logged[0] && worn(logged[0])) signs.push('you logged feeling tired or sore after your last run')
+  const pain = logged.find(ci => (ci.pain ?? 0) > 0)
+  const when = fmtDate(parseDay(next.date), 'long')
+  const key = `recovery:${raced.id}:${next.date}`
+  if (pain || signs.length >= 2) {
+    const painText = pain ? `You logged ${pain.pain === 2 ? 'pain' : 'a niggle'}${pain.where ? ` in your ${pain.where}` : ''} since ${raced.name}. ` : ''
+    return {
+      level: 'adjust', key,
+      title: `Still recovering from ${raced.name}?`,
+      text: `${painText}${signs.length ? `${capital(andList(signs))}. ` : ''}Your next harder session is on ${when}. Another easy week gives your body more time: hard sessions and long runs in the next 7 days become shorter easy runs. Easy weeks after a race are a precaution, not from the studies.`,
+      action: { kind: 'ease', days: 7, label: 'Add another easy week' },
+    }
+  }
+  const data = rests.length > 0 || hrv != null || sleeps.length > 0 || highEasy.length > 0 || logged.length > 0
+  if (!data) return null
+  return {
+    level: signs.length ? 'note' : 'ok', key,
+    title: signs.length ? 'Nearly recovered' : `You look recovered from ${raced.name}`,
+    text: signs.length
+      ? `${capital(signs[0])}, but nothing else says you're still recovering. Your next harder session, on ${when}, can stay. Ease off in it if your legs feel heavy.`
+      : `Your heart rate, sleep and check-ins look normal since the race, so your next harder session, on ${when}, stays as planned.`,
   }
 }
 

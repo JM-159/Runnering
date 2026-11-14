@@ -7,17 +7,18 @@ import { useMemo, useState } from 'react'
 import { CalendarRange, Footprints, Moon, RefreshCw, Trash2 } from 'lucide-react'
 import { addDays, dayKey, daysBetween, fmtDate, fmtDist, fmtPace, parseDay, startOfWeek, unit } from '../lib/format'
 import {
-  RATING_WORDS, checkSessions, easeComing, easyPaceCheck, fatigueAdvice, isEasyKind, sessionAdvice, shiftPaces, weekLoad,
+  RATING_WORDS, checkSessions, easeComing, easyPaceCheck, fatigueAdvice, isEasyKind, painAdvice, recoveryAdvice, sessionAdvice, shiftPaces, weekLoad,
   type Advice, type CheckContext,
 } from '../lib/check'
 import { METHOD_FILES, METHODS, findMethod, type TrainingMethod } from '../lib/method'
 import {
-  EVIDENCE, LIMITS, buildPlan, checkPlan, easeSession, effortWord, isHard, isNewRunner, overSingleRun, planFitness,
+  EVIDENCE, LIMITS, buildPlan, checkPlan, easeSession, effortWord, isHard, isNewRunner, longShareFor, overSingleRun, planFitness,
   readinessToday, sessionPhrase, shortenRun, weeklyGrowth, withPlan, type BuiltPlan, type PlanContext,
 } from '../lib/plan'
 import { hrZones, lastDays, sum } from '../lib/stats'
 import { useStore } from '../lib/store'
-import { SESSION_LABEL, type Intensity, type PlanSettings, type PlannedRun, type Profile, type WeekKind } from '../lib/types'
+import { sessionName, type Intensity, type LongRuns, type PlanSettings, type PlannedRun, type Profile, type WeekKind } from '../lib/types'
+import { CheckInForm } from './CheckIn'
 import { Field, Modal, Seg } from './ui'
 
 /** "Mon" for 1. 7 January 2024 was a Sunday. */
@@ -34,6 +35,7 @@ const WEEK_LABEL: Record<WeekKind, string> = {
 }
 
 const INTENSITY_LABEL: Record<Intensity, string> = { easy: 'Easy', balanced: 'Balanced', push: 'Push' }
+const LONG_RUNS_LABEL: Record<LongRuns, string> = { shorter: 'Shorter', standard: 'Standard', longer: 'Longer' }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
@@ -65,7 +67,7 @@ function targetsText(p: PlannedRun, profile: Profile): string {
 
 /** "easy run of 5.0 km", or "strength session". */
 function sessionTitle(p: PlannedRun): string {
-  return p.kind === 'strength' ? 'strength session' : `${SESSION_LABEL[p.kind].toLowerCase()} of ${fmtDist(p.distanceKm, 1)} ${unit()}`
+  return p.kind === 'strength' ? 'strength session' : `${sessionName(p).toLowerCase()} of ${fmtDist(p.distanceKm, 1)} ${unit()}`
 }
 
 /** Training days the runner already keeps, from the last 8 weeks, with sensible fallbacks. */
@@ -178,17 +180,19 @@ function Notes({ notes }: { notes: string[] }) {
 
 /** The last finished session against its targets, the easy-pace check, and any signs of fatigue. */
 function PlanChecks({ planId, methodId, onStatus }: { planId: string; methodId: string; onStatus: (message: string) => void }) {
-  const { planned, runs, health, profile, today, sessionRating, checkDismissed, update } = useStore()
+  const { planned, runs, health, profile, today, sessionRating, checkDismissed, checkIns, races, update } = useStore()
   const method = findMethod(methodId)
   const rating = useMemo(() => sessionRating ?? {}, [sessionRating])
   const c: CheckContext = useMemo(
-    () => ({ planId, planned, runs, health, profile, today, method, rating }),
-    [planId, planned, runs, health, profile, today, method, rating],
+    () => ({ planId, planned, runs, health, profile, today, method, rating, checkIns, races }),
+    [planId, planned, runs, health, profile, today, method, rating, checkIns, races],
   )
   const checks = useMemo(() => checkSessions(c), [c])
   const session = useMemo(() => sessionAdvice(checks, c), [checks, c])
   const easy = useMemo(() => easyPaceCheck(c), [c])
   const fatigue = useMemo(() => fatigueAdvice(c), [c])
+  const pain = useMemo(() => painAdvice(c), [c])
+  const recovery = useMemo(() => recoveryAdvice(c), [c])
   const last = session ? checks[0] : null
   const setAside = new Set(checkDismissed ?? [])
   const weekStart = startOfWeek(today, profile.weekStart)
@@ -210,7 +214,10 @@ function PlanChecks({ planId, methodId, onStatus }: { planId: string; methodId: 
       update({ planned: shiftPaces(planned, planId, from, act.sec, p => isEasyKind(p.kind), `Easy range moved ${Math.abs(act.sec)} s/km ${word} to match your pace at an easy heart rate.`), checkDismissed: remember(a) })
       onStatus(`Your coming easy and long runs are ${Math.abs(act.sec)} s/km ${word}. Heart rate still comes first.`)
     } else {
-      const reason = a.key.startsWith('fatigue') ? 'of signs of fatigue this past week' : 'your last hard session was cut short and rated harder than planned'
+      const reason = a.key.startsWith('fatigue') ? 'of signs of fatigue this past week'
+        : a.key.startsWith('pain') ? 'you logged pain or a niggle after a run'
+        : a.key.startsWith('recovery') ? 'you may still be recovering from your race'
+        : 'your last hard session was cut short and rated harder than planned'
       update({ planned: easeComing(planned, planId, from, act.days, method, planFitness(runs, today), reason), checkDismissed: remember(a) })
       onStatus(`Hard sessions and long runs in the next ${act.days} days are now shorter easy runs.`)
     }
@@ -220,6 +227,8 @@ function PlanChecks({ planId, methodId, onStatus }: { planId: string; methodId: 
 
   return (
     <>
+      {pain && !setAside.has(pain.key) && <div className="plan-check">{box(pain)}</div>}
+      {recovery && !setAside.has(recovery.key) && <div className="plan-check">{box(recovery)}</div>}
       {fatigue && !setAside.has(fatigue.key) && <div className="plan-check">{box(fatigue)}</div>}
       {last && session && (
         <div className="plan-check last lime">
@@ -228,7 +237,7 @@ function PlanChecks({ planId, methodId, onStatus }: { planId: string; methodId: 
             <span className="muted">{whenDone(last.planned.date, today)}</span>
           </div>
           <p className="soft">
-            {SESSION_LABEL[last.planned.kind]} of {fmtDist(last.planned.distanceKm, 1)} {unit()} planned. You ran{' '}
+            {sessionName(last.planned)} of {fmtDist(last.planned.distanceKm, 1)} {unit()} planned. You ran{' '}
             <span className="num">{fmtDist(last.run.distanceKm, 1)} {unit()} at {fmtPace(last.paceSec)} /{unit()}</span>
             {last.hr ? <>, heart rate <span className="num">{last.hr}</span> average</> : null}
             {last.run.tempC != null ? <>, <span className="num">{Math.round(last.run.tempC)}</span> °C</> : null}.
@@ -249,6 +258,7 @@ function PlanChecks({ planId, methodId, onStatus }: { planId: string; methodId: 
               {last.load != null && <>Load: <span className="num">{last.rating} × {Math.round(last.run.movingSec / 60)} min = {last.load}</span>.</>}
             </small>
           </div>
+          <CheckInForm run={last.run} />
           {box(session)}
         </div>
       )}
@@ -356,6 +366,16 @@ function PlanSetup({ onClose, onSaved }: { onClose: () => void; onSaved: (messag
         hint={intensityHint(method, s.intensity, newRunner, !!s.injured)}
       />
 
+      {s.days.length >= 3 && (
+        <Seg<LongRuns>
+          label="Long runs"
+          value={s.longRuns ?? 'standard'}
+          options={(['shorter', 'standard', 'longer'] as LongRuns[]).map(v => ({ value: v, label: LONG_RUNS_LABEL[v] }))}
+          onChange={longRuns => set({ longRuns })}
+          hint={longRunsHint(s.days.length, s.longRuns ?? 'standard', built)}
+        />
+      )}
+
       <Seg<boolean>
         label="Running injury in the last 12 months"
         value={!!s.injured}
@@ -400,6 +420,18 @@ function daysHint(n: number, baseKm: number): string {
   return `${plural(n, 'day')} a week: weekly distance can build to about ${fmtDist(most, 0)} ${unit()}.${n < 7 ? ' More days let it grow further and keep your long run a smaller share of the week.' : ''}`
 }
 
+/** What the long-run choice means: its share of the week, and the longest long run it gives. */
+function longRunsHint(days: number, choice: LongRuns, built: BuiltPlan | null): string {
+  const share = Math.round(longShareFor(days, choice) * 100)
+  const longest = built ? Math.max(0, ...built.runs.filter(p => p.kind === 'long').map(p => p.distanceKm)) : 0
+  const what = {
+    shorter: 'Spreads the week more evenly, so the long run grows later.',
+    standard: 'The usual balance.',
+    longer: 'Lets the long run grow sooner, with more of the week on that one run.',
+  }[choice]
+  return `At most ${share}% of the week and 3 hours. ${what}${longest ? ` Longest long run in this plan: ${fmtDist(longest, 1)} ${unit()}.` : ''}`
+}
+
 function methodHint(method: TrainingMethod): string {
   if (!method.source) return method.summary
   const { title, authors, year } = method.source
@@ -435,7 +467,7 @@ function Preview({ built }: { built: BuiltPlan }) {
           {shown.map(p => (
             <li key={p.id}>
               <span>{fmtDate(parseDay(p.date), 'weekday')} {parseDay(p.date).getDate()}</span>
-              <b>{p.kind === 'strength' ? 'Strength session' : `${SESSION_LABEL[p.kind]}, ${fmtDist(p.distanceKm, 1)} ${unit()}`}</b>
+              <b>{p.kind === 'strength' ? 'Strength session' : `${sessionName(p)}, ${fmtDist(p.distanceKm, 1)} ${unit()}`}</b>
               {targetsText(p, profile) && <small className="num">{targetsText(p, profile)}</small>}
             </li>
           ))}
@@ -497,7 +529,7 @@ export function SingleRunNotice() {
     <div className="banner warn">
       <Footprints size={22} aria-hidden="true" />
       <div className="grow">
-        <strong>Shorten your {SESSION_LABEL[run.kind].toLowerCase()} {whenWords}?</strong>
+        <strong>Shorten your {sessionName(run).toLowerCase()} {whenWords}?</strong>
         <p>
           {longestKm
             ? `At ${km(run.distanceKm)}, it's more than ${LIMITS.singleRun * 100}% longer than your longest run in the last ${LIMITS.singleRunDays} days (${km(longestKm)}).`

@@ -133,6 +133,8 @@ export default function Analytics({ tab = 'overview' }: { tab?: string }) {
             </section>
           </div>
 
+          <EasyHard runs={runs} today={today} />
+
           <div className="three">
             <a className="card" href="#/analytics/records">
               <div className="label">Records</div>
@@ -187,6 +189,53 @@ export default function Analytics({ tab = 'overview' }: { tab?: string }) {
         <Conditions runs={hot} points={points} heat={heat} />
       )}
     </>
+  )
+}
+
+const BANDS = [
+  { label: 'Easy', zones: 'zones 1–2', from: 0, to: 2, color: 'var(--z2)' },
+  { label: 'Moderate', zones: 'zone 3', from: 2, to: 3, color: 'var(--z3)' },
+  { label: 'Hard', zones: 'zones 4–5', from: 3, to: 5, color: 'var(--z5)' },
+]
+
+/** The last 4 weeks' easy and hard running, counted by time in heart-rate zones and by sessions. */
+function EasyHard({ runs, today }: { runs: Run[]; today: Date }) {
+  const recent = lastDays(runs, today, 28)
+  if (!recent.length) return null
+  const zoned = recent.filter(r => r.zones)
+  const total = sum(zoned, r => sum(r.zones!, z => z))
+  const bands = BANDS.map(b => ({ ...b, sec: sum(zoned, r => sum(r.zones!.slice(b.from, b.to), z => z)) }))
+  const hard = recent.filter(r => r.kind === 'tempo' || r.kind === 'intervals' || r.kind === 'race').length
+  return (
+    <section className="card easy-hard" style={{ marginTop: 18 }}>
+      <h2 className="card-title"><span className="dot" style={{ ['--c' as string]: 'var(--z2)' }} />Easy and hard, last 4 weeks</h2>
+      <div className="eh-grid">
+        <div>
+          <p className="label">By time in heart-rate zones</p>
+          {total > 0 ? (
+            <>
+              <div className="split" style={{ height: 12 }} role="img" aria-label={bands.map(b => `${b.label} ${Math.round((b.sec / total) * 100)}%`).join(', ')}>
+                {bands.map(b => b.sec > 0 && <i key={b.label} style={{ flex: b.sec, ['--c' as string]: b.color }} />)}
+              </div>
+              {bands.map(b => (
+                <div className="zone" key={b.label} style={{ ['--c' as string]: b.color }}>
+                  <span className="name"><i />{b.label}</span>
+                  <span className="muted">{b.zones}</span>
+                  <span className="num">{fmtDuration(b.sec)}</span>
+                  <span className="num muted">{Math.round((b.sec / total) * 100)}%</span>
+                </div>
+              ))}
+            </>
+          ) : <p className="muted">No heart-rate zones were recorded on these runs.</p>}
+        </div>
+        <div>
+          <p className="label">By sessions</p>
+          <div className="big num">{hard}<small>of {recent.length} runs</small></div>
+          <p className="soft">were tempo runs, intervals or races ({Math.round((hard / recent.length) * 100)}%). The rest were easy, long or recovery runs.</p>
+        </div>
+      </div>
+      <p className="muted eh-note">Seiler & Kjerland 2006 found that counting by time in zones and counting by sessions give different splits for the same training, so both are shown. 80/20 Running aims for about 80% easy.</p>
+    </section>
   )
 }
 

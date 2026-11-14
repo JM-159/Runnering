@@ -2,9 +2,11 @@ import { useEffect, useMemo, useState } from 'react'
 import { Calendar, ChevronDown, ChevronLeft, ChevronRight, MapPin, Plus, Search, Thermometer, Trash2, Trophy } from 'lucide-react'
 import { fmtDate, fmtDist, fmtDistInt, fmtDuration, fmtPace, fmtSpan, unit } from '../lib/format'
 import { ZONE_NAMES, avg, fitness, lastDays, monthBuckets, notNull, paceOf, personalBests, records, runDate, sum, totalPace, type PersonalBest } from '../lib/stats'
+import { READINESS_SOURCE, raceReadiness, roughTime, weeklyText, type Readiness } from '../lib/readiness'
 import { useStore } from '../lib/store'
 import { EFFECT_LABEL, KIND_LABEL, type Run } from '../lib/types'
 import { equivalentTime } from '../lib/vdot'
+import { CheckInForm } from '../components/CheckIn'
 import { AddRunModal, KIND_COLOR, SyncButton, SyncStatus, ZoneBar } from '../components/ui'
 
 type Filter = 'all' | 'outdoor' | 'treadmill' | 'long' | 'races'
@@ -215,6 +217,9 @@ export default function Runs({ selectedId }: { selectedId?: string }) {
 type Fitness = ReturnType<typeof fitness>
 
 function PersonalBests({ bests, fit, onOpen }: { bests: PersonalBest[]; fit: Fitness; onOpen: (run?: Run) => void }) {
+  const { runs, races, today } = useStore()
+  // For a half and a full marathon, a realistic time now says more than VDOT, which a fast 5 km can set.
+  const ready = (pb: PersonalBest) => (pb.key === 'half' || pb.key === 'full' ? raceReadiness({ distanceKm: pb.km }, { runs, races, today }) : null)
   return (
     <section className="card pbs" aria-labelledby="pbs-title">
       <div className="between wrap">
@@ -222,14 +227,20 @@ function PersonalBests({ bests, fit, onOpen }: { bests: PersonalBest[]; fit: Fit
         <span className="pbs-note">Your fastest stretch in any run. Races count with their official time.</span>
       </div>
       <div className="pb-grid">
-        {bests.map(pb => <BestTile key={pb.key} pb={pb} fit={fit} onOpen={onOpen} />)}
+        {bests.map(pb => <BestTile key={pb.key} pb={pb} fit={fit} ready={ready(pb)} onOpen={onOpen} />)}
       </div>
     </section>
   )
 }
 
-function BestTile({ pb, fit, onOpen }: { pb: PersonalBest; fit: Fitness; onOpen: (run?: Run) => void }) {
+function BestTile({ pb, fit, ready, onOpen }: { pb: PersonalBest; fit: Fitness; ready: Readiness | null; onOpen: (run?: Run) => void }) {
   const best = pb.best
+  const realistic = ready && (
+    <p title={`From ${ready.basis}${ready.weekly ? ` and ${weeklyText(ready)}` : ''} (${READINESS_SOURCE}).`}>
+      Realistic now: <span className="num nowrap">{ready.high - ready.low >= 30 ? `${roughTime(ready.low)}–${roughTime(ready.high)}` : roughTime(ready.mid)}</span>
+      {ready.weekly && <> at {fmtDist(ready.weekly.km, 0)} {unit()} a week</>}
+    </p>
+  )
   if (!best) {
     return (
       <div className="pb none">
@@ -238,6 +249,7 @@ function BestTile({ pb, fit, onOpen }: { pb: PersonalBest; fit: Fitness; onOpen:
           <b className="pb-time num">–</b>
           <span className="pb-sub">Not run yet</span>
         </div>
+        {realistic && <div className="pb-foot">{realistic}</div>}
       </div>
     )
   }
@@ -271,7 +283,7 @@ function BestTile({ pb, fit, onOpen }: { pb: PersonalBest; fit: Fitness; onOpen:
         {prev
           ? <p className="pb-gain" title={`Previous best, ${fmtDate(prev.date, 'date')}`}>{fmtSpan(prev.sec - best.sec)} faster than <span className="num">{fmtDuration(prev.sec)}</span></p>
           : <p>First {pb.source === 'race' ? 'race' : 'run'} at this distance</p>}
-        {fit && <p>{fit.key === pb.key ? <>Sets your fitness: <span className="nowrap">VDOT {fit.vdot.toFixed(1)}</span></> : <>Fitness predicts <span className="num">{fmtDuration(equivalentTime(fit.vdot, pb.km))}</span></>}</p>}
+        {realistic || (fit && <p>{fit.key === pb.key ? <>Sets your fitness: <span className="nowrap">VDOT {fit.vdot.toFixed(1)}</span></> : <>Fitness predicts <span className="num">{fmtDuration(equivalentTime(fit.vdot, pb.km))}</span></>}</p>)}
       </div>
     </div>
   )
@@ -316,6 +328,8 @@ function Detail({ run, prLabels, onPrev, onNext, onDelete }: { run: Run; prLabel
         <button className="icon-btn" aria-label="Next run in list" disabled={!onNext} onClick={onNext}><ChevronRight size={17} /></button>
         <button className="icon-btn" aria-label={run.id.startsWith('g') ? 'Hide run' : 'Delete run'} title={run.id.startsWith('g') ? 'Hide run' : 'Delete run'} onClick={onDelete}><Trash2 size={16} /></button>
       </div>
+
+      <CheckInForm run={run} />
 
       <div className="detail-stats">
         <div>
