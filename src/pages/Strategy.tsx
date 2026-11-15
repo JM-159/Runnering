@@ -9,7 +9,7 @@ import { fmtClock, fmtDate, fmtDist, fmtDuration, fmtPace, fmtSpan, parseDay, pa
 import { raceReadiness, rangeText } from '../lib/readiness'
 import {
   BLOCK_KM, FIRST_GEL_SEC, LAST_GEL_GAP_SEC, MIN_GEL_GAP_SEC, NEAR_STATION_SEC, NEGATIVE_SPLIT, SCHEMES, STEADY_START, STRATEGY_SOURCES,
-  blocks, defaultCarbsPerHour, gelPlan, paceSteps, parseStations, stationsEvery, stationsIn, steadyKm, type Stops,
+  blocks, defaultCarbsPerHour, gelPlan, parseStations, planRace, stationsEvery, steadyKm, type Stops,
 } from '../lib/strategy'
 import { useStore } from '../lib/store'
 import { distanceName, type Course, type PacingScheme, type Race, type RaceStrategy } from '../lib/types'
@@ -77,16 +77,11 @@ function RaceStrategyView({ race }: { race: Race }) {
   const targetFrom = st.targetSec ? 'yours' : race.goalSec ? 'goal' : ready ? 'realistic' : null
   const perHour = st.carbsPerHour ?? (targetSec ? defaultCarbsPerHour(targetSec) : 45)
 
-  const stopSec = st.stopSec ?? 0
-  const result = useMemo(() => {
-    if (!targetSec) return null
-    // Walking to drink at each station comes out of the target; the rest is running time.
-    const stops = { at: stationsIn(st.stations, race.distanceKm), sec: stopSec }
-    const runSec = targetSec - stops.sec * stops.at.length
-    if (runSec <= targetSec / 2) return null
-    const steps = paceSteps(race.distanceKm, runSec, st.scheme, st.course)
-    return { blocks: blocks(steps, race.distanceKm, st.course, stops), gels: gelPlan(steps, st.stations, st.gelCarbs, perHour, stopSec), stops }
-  }, [race.distanceKm, targetSec, st.scheme, st.course, st.stations, st.gelCarbs, perHour, stopSec])
+  // Walking to drink at each station comes out of the target; the rest is running time.
+  const result = useMemo(
+    () => (targetSec ? planRace(race.distanceKm, targetSec, { ...st, carbsPerHour: perHour }) : null),
+    [race.distanceKm, targetSec, st.scheme, st.course, st.stations, st.gelCarbs, perHour, st.stopSec],
+  )
 
   // How long your watch read in your finished races, against their official distance.
   const watchLong = useMemo(() => {

@@ -21,7 +21,7 @@
 // to use a different one.
 
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 import { loadEnv, type Connect, type Plugin, type ResolvedConfig } from 'vite'
@@ -335,6 +335,42 @@ function looksLikeState(v: unknown): v is Row {
     && Array.isArray(s.races) && Array.isArray(s.planned) && Array.isArray(s.userRuns)
 }
 
+/** The starting sample's races and planned runs (src/lib/sample.ts, SAMPLE_RACE_IDS and SAMPLE_PLANNED_IDS). */
+const SAMPLE_RACES = new Set(['r1', 'r2', 'r3', 'r4', 'r5', 'r6'])
+const SAMPLE_PLANNED = new Set(['p1', 'p2'])
+
+/**
+ * How much of a saved copy is the runner's own rather than the starting sample: a training plan
+ * and its settings, its sessions, races and runs they added, race strategies, ratings and check-ins.
+ */
+function ownData(s: Row): number {
+  const list = (v: unknown) => (Array.isArray(v) ? (v as Row[]) : [])
+  const keys = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.keys(v).length : 0)
+  return (s.plan ? 1 : 0) + (s.planSettings ? 1 : 0)
+    + list(s.planned).filter(p => !SAMPLE_PLANNED.has(String(p.id))).length
+    + list(s.races).filter(r => !SAMPLE_RACES.has(String(r.id))).length
+    + list(s.userRuns).length + keys(s.strategies) + keys(s.sessionRating) + keys(s.checkIns)
+}
+
+/** Earlier versions of the shared copy are kept in data/backups, at most this many... */
+const BACKUP_KEEP = 40
+/** ...one at most this often while you make changes, and always before a save that removes some of your own data. */
+const BACKUP_EVERY_MS = 10 * 60 * 1000
+
+function backup(file: string, current: SharedState, always: boolean) {
+  try {
+    const dir = path.join(path.dirname(file), 'backups')
+    mkdirSync(dir, { recursive: true })
+    const kept = readdirSync(dir).filter(f => /^app-state-.*\.json$/.test(f)).sort()
+    const newest = kept.length ? statSync(path.join(dir, kept[kept.length - 1])).mtimeMs : 0
+    if (!always && Date.now() - newest < BACKUP_EVERY_MS) return
+    const name = `app-state-${current.savedAt.replace(/[:.]/g, '-')}.json`
+    if (!kept.includes(name)) writeFileSync(path.join(dir, name), JSON.stringify(current))
+    const all = readdirSync(dir).filter(f => /^app-state-.*\.json$/.test(f)).sort()
+    for (const f of all.slice(0, Math.max(0, all.length - BACKUP_KEEP))) unlinkSync(path.join(dir, f))
+  } catch { /* a backup that can't be written doesn't stop the save */ }
+}
+
 function stateHandler(config: ResolvedConfig): Connect.NextHandleFunction {
   const file = path.join(config.root, 'data', 'app-state.json')
   return (req, res, next) => {
@@ -343,15 +379,25 @@ function stateHandler(config: ResolvedConfig): Connect.NextHandleFunction {
     if (!sameOrigin(req)) return send(res, 403, { error: 'forbidden' })
     if (req.method === 'GET') {
       const current = readJson(file) as SharedState | null
-      return current?.state ? send(res, 200, current) : send(res, 404, { error: 'no_state' })
+      if (current?.state) return send(res, 200, current)
+      // A copy that exists but can't be read right now isn't "none yet": a browser would save over it.
+      return existsSync(file) ? send(res, 503, { error: 'state_unreadable' }) : send(res, 404, { error: 'no_state' })
     }
     if (req.method !== 'PUT') return next()
     readBody(req, STATE_MAX_BYTES).then(text => {
-      const body = JSON.parse(text) as { state?: unknown; base?: string | null }
+      const body = JSON.parse(text) as { state?: unknown; base?: string | null; reset?: boolean }
       if (!looksLikeState(body?.state)) return send(res, 400, { error: 'bad_state' })
       // Read, check and write with nothing in between, so two saves can't interleave.
       const current = readJson(file) as SharedState | null
+      if (!current && existsSync(file)) return send(res, 503, { error: 'state_unreadable' })
       if (current?.savedAt && body.base !== current.savedAt) return send(res, 409, current)
+      // Only "Undo my changes" on the Profile page may replace your own data with the starting
+      // sample. Any other save like that comes from a browser holding a stale copy: it gets the
+      // shared copy back instead, as if another browser had saved first.
+      const mine = current?.state ? ownData(current.state) : 0
+      const incoming = ownData(body.state)
+      if (current?.state && mine > 0 && incoming === 0 && !body.reset) return send(res, 409, current)
+      if (current?.savedAt) backup(file, current, incoming < mine)
       let savedAt = new Date().toISOString()
       if (current?.savedAt && savedAt <= current.savedAt) savedAt = new Date(Date.parse(current.savedAt) + 1).toISOString()
       mkdirSync(path.dirname(file), { recursive: true })

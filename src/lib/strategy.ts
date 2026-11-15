@@ -2,7 +2,7 @@
 // which water stations to take gels at. Pure functions, so they can be tested without the app.
 
 import { climb, heightAt } from './course'
-import type { Course, PacingScheme } from './types'
+import type { Course, PacingScheme, RaceStrategy } from './types'
 
 export const STRATEGY_SOURCES = {
   hills: 'Minetti et al. 2002',
@@ -240,6 +240,27 @@ export function gelPlan(steps: Step[], stations: number[], gelCarbs: number, car
     return { gels, wanted, window, totalCarbs, perHour: (totalCarbs * 3600) / total, short: false }
   }
   return { ...none, wanted, short: false }
+}
+
+/**
+ * A race's whole strategy for a target time: the walking at stations comes out of the target, the
+ * rest is shared out by the pacing scheme, then split into blocks and gels placed at the stations.
+ * Null when the walking would take up half the target or more.
+ */
+export function planRace(distanceKm: number, targetSec: number, st: RaceStrategy) {
+  const stops: Stops = { at: stationsIn(st.stations, distanceKm), sec: st.stopSec ?? 0 }
+  const runSec = targetSec - stops.sec * stops.at.length
+  if (runSec <= targetSec / 2) return null
+  const perHour = st.carbsPerHour ?? defaultCarbsPerHour(targetSec)
+  const steps = paceSteps(distanceKm, runSec, st.scheme, st.course)
+  return {
+    blocks: blocks(steps, distanceKm, st.course, stops),
+    gels: gelPlan(steps, st.stations, st.gelCarbs, perHour, stops.sec),
+    stops,
+    perHour,
+    /** The average pace to run between stations, in seconds per km. */
+    runPaceSec: runSec / distanceKm,
+  }
 }
 
 /** Water stations every `everyKm` from the first at `everyKm`, up to the finish. */

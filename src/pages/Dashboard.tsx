@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react'
-import { ArrowDown, ArrowUp, ArrowUpRight, CalendarDays, ChevronLeft, ChevronRight, Clock, Flag, Footprints, Plus, X, Zap } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpRight, CalendarDays, ChevronLeft, ChevronRight, Clock, Flag, Footprints, Plus, Route, X, Zap } from 'lucide-react'
 import { addDays, dayKey, daysBetween, fmtClock, fmtDate, fmtDist, fmtDuration, fmtPace, fmtSpan, parseDay, startOfWeek, unit } from '../lib/format'
 import { fitness, hrZones, lastDays, monthBuckets, paceOf, records, sum, totalPace } from '../lib/stats'
 import { uid, useStore } from '../lib/store'
-import { KIND_LABEL, distanceName, sessionName, type PlannedRun, type Race, type Run, type RunKind } from '../lib/types'
+import { KIND_LABEL, distanceName, sessionName, type PlannedRun, type Race, type RaceStrategy, type Run, type RunKind } from '../lib/types'
+import { SCHEMES, planRace } from '../lib/strategy'
 import { effortWord } from '../lib/plan'
 import { AddRunModal, Field, KIND_COLOR, KINDS, Modal, SyncButton, SyncStatus } from '../components/ui'
 import HealthCharts from '../components/HealthCharts'
@@ -21,7 +22,7 @@ function whenWord(date: string, today: Date): string {
 }
 
 export default function Dashboard() {
-  const { today, runs, races, planned, profile, update, source, sync, plan } = useStore()
+  const { today, runs, races, planned, profile, update, source, sync, plan, strategies } = useStore()
   const [adding, setAdding] = useState(false)
   const [planDay, setPlanDay] = useState<string | null>(null)
   const [weekOffset, setWeekOffset] = useState(0)
@@ -215,7 +216,7 @@ export default function Dashboard() {
         <aside className="stack side">
           <RecentRuns runs={runs} />
           <MonthCalendar />
-          <NextRace races={races} today={today} />
+          <NextRace races={races} today={today} strategies={strategies} />
           <section className="card" aria-labelledby="fit-title">
             <div className="between">
               <div className="row">
@@ -543,7 +544,28 @@ function MonthCalendar() {
   )
 }
 
-function NextRace({ races, today }: { races: Race[]; today: Date }) {
+/** The next race's strategy at a glance, and the way to it: its target, pacing and gel kilometres. */
+function StrategyLine({ race, strategy }: { race: Race; strategy?: RaceStrategy }) {
+  const target = strategy?.targetSec ?? race.goalSec
+  const plan = strategy && target ? planRace(race.distanceKm, target, strategy) : null
+  const scheme = strategy ? SCHEMES.find(s => s.id === strategy.scheme)?.name.toLowerCase() : null
+  const gelKm = plan?.gels.gels.map(g => String(Number(g.km.toFixed(2)))) ?? []
+  const gelText = gelKm.length > 1 ? `gels at km ${gelKm.slice(0, -1).join(', ')} and ${gelKm[gelKm.length - 1]}` : gelKm.length ? `a gel at km ${gelKm[0]}` : null
+  return (
+    <div className="race-strategy">
+      {plan && target ? (
+        <p className="soft num">
+          Strategy: {fmtDuration(target)} with {scheme === 'steady start' ? 'a steady start' : scheme === 'negative split' ? 'a negative split' : scheme}, running {fmtPace(plan.runPaceSec)} /{unit()}{gelText ? `, ${gelText}` : ''}.
+        </p>
+      ) : (
+        <p className="muted">Plan your pace for each 5 km and where to take gels, from the course map.</p>
+      )}
+      <a className="btn small primary" href={`#/races/${race.id}`}><Route size={15} />{strategy ? 'Race strategy' : 'Plan race strategy'}</a>
+    </div>
+  )
+}
+
+function NextRace({ races, today, strategies }: { races: Race[]; today: Date; strategies?: Record<string, RaceStrategy> }) {
   const todayKey = dayKey(today)
   const ahead = races.filter(r => r.status === 'upcoming' && r.date >= todayKey).sort((a, b) => (a.date < b.date ? -1 : 1))
   const last = races.filter(r => r.status === 'completed' && r.date <= todayKey).sort((a, b) => (a.date < b.date ? 1 : -1))[0]
@@ -579,6 +601,7 @@ function NextRace({ races, today }: { races: Race[]; today: Date }) {
       {next.goalSec && (
         <p className="soft num" style={{ fontSize: 13 }}>Goal {fmtDuration(next.goalSec)}, {fmtPace(next.goalSec / next.distanceKm)} /{unit()}</p>
       )}
+      <StrategyLine race={next} strategy={strategies?.[next.id]} />
       {last && pct > 0 && (
         <div className="race-track" role="img" aria-label={`${Math.round(pct)}% of the way from ${last.name} to ${next.name}`}><i style={{ width: `${pct}%` }} /></div>
       )}

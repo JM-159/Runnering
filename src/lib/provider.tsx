@@ -64,11 +64,15 @@ async function fetchShared(): Promise<Shared | null | undefined> {
   } catch { return undefined }
 }
 
-/** Saves to the shared copy. A conflict comes back with the newer copy another browser saved. */
-async function pushShared(state: Saved, base: string | null): Promise<{ savedAt?: string; newer?: Shared }> {
+/**
+ * Saves to the shared copy. A conflict comes back with the newer copy another browser saved. The
+ * dev server also refuses to replace your own data with the starting sample unless `reset` says
+ * you chose to, and sends its copy back the same way.
+ */
+async function pushShared(state: Saved, base: string | null, reset = false): Promise<{ savedAt?: string; newer?: Shared }> {
   try {
     const res = await fetch('/api/state', {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ state, base }),
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ state, base, reset }),
     })
     const body = await res.json().catch(() => null)
     if (res.ok && body?.savedAt) return { savedAt: body.savedAt as string }
@@ -184,19 +188,29 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const hadLocal = useRef((() => { try { return localStorage.getItem(KEY) !== null } catch { return false } })())
 
   const adopt = useCallback((shared: Shared) => {
+    const state = { ...fresh(), ...shared.state }
     sharedAt.current = shared.savedAt
     generation.current++
+    // The copy and the note saying which shared copy it matches are written together. Written
+    // apart, a reload in between left a stale copy marked as up to date, and its next save
+    // replaced the shared copy with it.
+    try { localStorage.setItem(KEY, JSON.stringify(state)) } catch { /* keep working in memory */ }
     writeMeta({ savedAt: shared.savedAt, dirty: false })
     fromShared.current = true
-    setSaved({ ...fresh(), ...shared.state })
+    setSaved(state)
   }, [])
+
+  /** The runner chose "Undo my changes", so the next save may replace their data with the sample. */
+  const resetting = useRef(false)
 
   const push = useCallback((state: Saved) => {
     const gen = generation.current
+    const reset = resetting.current
+    resetting.current = false
     queue.current = queue.current.then(async () => {
       if (gen !== generation.current) return
       const joining = !readMeta()?.savedAt
-      const reply = await pushShared(state, sharedAt.current)
+      const reply = await pushShared(state, sharedAt.current, reset)
       if (reply.savedAt) {
         sharedAt.current = reply.savedAt
         writeMeta({ savedAt: reply.savedAt, dirty: false })
@@ -235,7 +249,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       } else if (meta.dirty && meta.savedAt === shared.savedAt) {
         // Changes made here while the dev server was down: save them now.
         push(local)
-      } else if (meta.savedAt !== shared.savedAt) {
+      } else {
+        // No changes of this browser's own to save: the shared copy is the one to show, even
+        // when the note says this copy already matches it.
         adopt(shared)
       }
     })
@@ -329,7 +345,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       races: s.races.filter(r => r.id !== id),
       hiddenRaceIds: id.startsWith('g-') ? [...s.hiddenRaceIds, id] : s.hiddenRaceIds,
     })),
-    reset: () => setSaved(garmin ? withGarminProfile(fresh(), garmin) : fresh()),
+    reset: () => {
+      resetting.current = true
+      setSaved(garmin ? withGarminProfile(fresh(), garmin) : fresh())
+    },
   }
 
   return <StoreContext.Provider value={store}>{children}</StoreContext.Provider>

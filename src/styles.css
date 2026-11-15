@@ -741,3 +741,7 @@ svg.chart text { fill: var(--muted); font-size: 11px; font-family: inherit; }
 .strategy-how ul { margin: 10px 0 0 18px; display: grid; gap: 6px; max-width: 80ch; }
 @media (max-width: 1080px) { .strategy-grid { grid-template-columns: 1fr; } }
 @media (max-width: 560px) { .strategy-two { grid-template-columns: 1fr; } }
+.race-strategy { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding-top: 12px; border-top: 1px solid var(--line); }
+.race-strategy p { font-size: 13px; line-height: 1.5; }
+.race-card .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--ink); }
+.race-card .btn.primary:hover:not(:disabled) { background: #c6e24a; }
