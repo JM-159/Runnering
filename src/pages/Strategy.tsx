@@ -7,6 +7,8 @@ import { Field, Seg } from '../components/ui'
 import { courseFrom, parseGpx } from '../lib/course'
 import { fmtClock, fmtDate, fmtDist, fmtDuration, fmtPace, fmtSpan, parseDay, parseDuration, unit } from '../lib/format'
 import { raceReadiness, rangeText } from '../lib/readiness'
+import { officialKm } from '../lib/review'
+import RaceReview from './Review'
 import {
   BLOCK_KM, FIRST_GEL_SEC, LAST_GEL_GAP_SEC, MIN_GEL_GAP_SEC, NEAR_STATION_SEC, NEGATIVE_SPLIT, SCHEMES, STEADY_START, STRATEGY_SOURCES,
   blocks, defaultCarbsPerHour, gelPlan, parseStations, planRace, stationsEvery, steadyKm, type Stops,
@@ -23,8 +25,6 @@ const PRACTISED_CARBS = 90
 /** "km 7.5", with as few decimals as it needs. */
 const kmText = (km: number) => `km ${Number(km.toFixed(2))}`
 const listKm = (kms: number[]) => kms.map(k => Number(k.toFixed(2))).join(', ')
-/** A race's official distance: "21 km" and "42 km" entries mean the half and full marathon. */
-const officialKm = (km: number) => (Math.abs(km - 21.0975) < 0.15 ? 21.0975 : Math.abs(km - 42.195) < 0.3 ? 42.195 : km)
 /** Walking time at each station to choose from, in seconds. */
 const STOP_CHOICES = [0, 10, 15, 30]
 
@@ -48,6 +48,8 @@ export default function Strategy({ raceId }: { raceId: string }) {
       </>
     )
   }
+  // A finished race gets its review; the strategy is for races still to come.
+  if (race.status === 'completed') return <RaceReview key={race.id} race={race} />
   return <RaceStrategyView key={race.id} race={race} />
 }
 

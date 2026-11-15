@@ -48,6 +48,7 @@ EFFECT_KIND = {
 }
 
 WEATHER_PER_SYNC = 80  # weather is one request per run, so the first sync spreads it out
+SPLITS_PER_SYNC = 20  # per-lap splits, for races only: one request per race
 CALENDAR_MONTHS_BACK = 6
 CALENDAR_MONTHS_AHEAD = 12
 HEALTH_DAYS_FIRST = 365  # daily heart rate and sleep: how far back the first sync reaches
@@ -182,6 +183,49 @@ def classify(runs: list[dict], today: dt.date) -> None:
         if kind in ("easy", "tempo", "recovery") and r["distanceKm"] >= long_km:
             kind = "long"
         r["kind"] = kind
+
+
+def lap_of(lap: dict) -> dict | None:
+    """One lap of Garmin's splits (usually a kilometre), in the app's shape."""
+    meters = num(lap.get("distance"))
+    sec = num(lap.get("duration"))
+    if not meters or meters < 20 or not sec:
+        return None
+    hr, max_hr = num(lap.get("averageHR")), num(lap.get("maxHR"))
+    cadence = num(lap.get("averageRunCadence"))
+    gain, loss = num(lap.get("elevationGain")), num(lap.get("elevationLoss"))
+    gap = num(lap.get("avgGradeAdjustedSpeed"))  # metres per second, as if the lap were flat
+    return {
+        "km": round(meters / 1000, 3),
+        "sec": round(sec, 1),
+        "movingSec": round(num(lap.get("movingDuration")) or sec, 1),
+        "hr": round(hr) if hr else None,
+        "maxHr": round(max_hr) if max_hr else None,
+        "cadence": round(cadence) if cadence else None,
+        "gainM": round(gain) if gain is not None else None,
+        "lossM": round(loss) if loss is not None else None,
+        "gapSec": round(1000 / gap, 1) if gap and gap > 0 else None,  # grade-adjusted pace, seconds per km
+    }
+
+
+def add_splits(garmin, runs: list[dict]) -> int:
+    """Per-lap splits for race runs that don't have them yet, for race reviews. Returns how many races got them."""
+    added = 0
+    for r in runs:
+        if added >= SPLITS_PER_SYNC:
+            break
+        if r.get("kind") != "race" or r.get("splits") or not re.fullmatch(r"g\d+", r["id"]):
+            continue
+        try:
+            data = garmin.get_activity_splits(int(r["id"][1:])) or {}
+        except Exception:  # noqa: BLE001 - try again with the next sync
+            continue
+        laps = [x for x in (lap_of(lap) for lap in data.get("lapDTOs") or [] if isinstance(lap, dict)) if x]
+        if laps:
+            r["splits"] = laps
+            added += 1
+        time.sleep(0.3)
+    return added
 
 
 def add_weather(garmin, runs: list[dict]) -> tuple[int, int]:
@@ -526,6 +570,7 @@ def supabase_row(run: dict, synced_at: str) -> dict:
         "efforts": run.get("efforts") or {},
         "training_effect": run.get("effect"),
         "event_type": run.get("event"),
+        "splits": run.get("splits"),
         "synced_at": synced_at,
     }
 
@@ -649,7 +694,14 @@ def push_to_supabase(
         return None
     db = Supabase(*settings)
     run_rows = [supabase_row(r, synced_at) for r in runs if re.fullmatch(r"g\d+", r["id"])]
-    db.upsert("runs", run_rows)
+    try:
+        db.upsert("runs", run_rows)
+    except SyncError as err:
+        # A runs table from before race splits were synced has no column for them: save the rest.
+        if "splits" not in err.message:
+            raise
+        run_rows = [{k: v for k, v in row.items() if k != "splits"} for row in run_rows]
+        db.upsert("runs", run_rows)
     # Runs go first: a finished race points at its run.
     saved_runs = {row["id"] for row in run_rows}
     race_rows = [race_row(r, synced_at) for r in races if str(r.get("id", "")).startswith("g-")]
@@ -733,6 +785,8 @@ def main(args: argparse.Namespace) -> dict:
         before = runs.get(run["id"])
         if before:
             run["tempC"] = before.get("tempC")
+            if before.get("splits"):
+                run["splits"] = before["splits"]
             if before.get("weatherTried"):
                 run["weatherTried"] = True
         else:
@@ -748,6 +802,11 @@ def main(args: argparse.Namespace) -> dict:
     except SyncError as err:
         races = existing.get("races", [])
         warnings.append(f"Races weren't updated: {err.message}")
+    try:
+        splits_added = add_splits(garmin, run_list)
+    except Exception:  # noqa: BLE001 - splits are extra: the rest of the sync still counts
+        splits_added = 0
+        warnings.append("Race splits weren't downloaded this time.")
     profile = fetch_profile(garmin, run_list, today)
     health_from: str | None = None
     try:
@@ -787,6 +846,7 @@ def main(args: argparse.Namespace) -> dict:
         "healthDays": len(health),
         "weatherAdded": weather_found,
         "weatherLeft": weather_left,
+        "splitsAdded": splits_added,
         "supabaseRuns": supabase_runs,
         "supabaseRaces": supabase_races,
         "supabaseProfile": supabase_profile,

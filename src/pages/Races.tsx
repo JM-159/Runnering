@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Calendar, Check, Clock, Flag, MapPin, Pencil, Plus, Route, Trash2 } from 'lucide-react'
+import { BarChart3, Calendar, Check, Clock, Flag, MapPin, Pencil, Plus, Route, Trash2 } from 'lucide-react'
 import { dayKey, daysBetween, fmtClock, fmtDate, fmtDist, fmtDuration, fmtPace, parseDay, parseDuration, unit, weeksApart } from '../lib/format'
 import { checkSessions, marathonPaceStruggles } from '../lib/check'
 import { findMethod } from '../lib/method'
@@ -330,7 +330,9 @@ function ReadyNote({ race, ready, advice, note, onUse, onKeep }: {
 function RowActions({ race, onEdit, onFinish, onDelete }: { race: Race; onEdit: () => void; onFinish: () => void; onDelete: () => void }) {
   return (
     <div className="actions">
-      {race.status === 'upcoming' && <a className="icon-btn" href={`#/races/${race.id}`} aria-label={`Race strategy for ${race.name}`} title="Race strategy"><Route size={15} /></a>}
+      {race.status === 'upcoming'
+        ? <a className="icon-btn" href={`#/races/${race.id}`} aria-label={`Race strategy for ${race.name}`} title="Race strategy"><Route size={15} /></a>
+        : <a className="icon-btn" href={`#/races/${race.id}`} aria-label={`Race review for ${race.name}`} title="Race review"><BarChart3 size={15} /></a>}
       <button className="icon-btn" aria-label={`Edit ${race.name}`} title="Edit" onClick={onEdit}><Pencil size={15} /></button>
       <button className="icon-btn" aria-label={`${race.status === 'completed' ? 'Change' : 'Add'} result for ${race.name}`} title={race.status === 'completed' ? 'Change result' : 'Add result'} onClick={onFinish}><Check size={16} /></button>
       <button className="icon-btn" aria-label={`Delete ${race.name}`} title="Delete" onClick={onDelete}><Trash2 size={15} /></button>

@@ -745,3 +745,10 @@ svg.chart text { fill: var(--muted); font-size: 11px; font-family: inherit; }
 .race-strategy p { font-size: 13px; line-height: 1.5; }
 .race-card .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--ink); }
 .race-card .btn.primary:hover:not(:disabled) { background: #c6e24a; }
+.review-facts { margin-top: 0; padding-top: 0; border-top: 0; row-gap: 18px; }
+.review-facts .big small { font-size: 14px; font-weight: 500; color: var(--muted); }
+.lap-chart { margin-top: 14px; min-width: 0; }
+.lap-chart svg { display: block; overflow: visible; }
+.review-notes { margin: 12px 0 0 18px; display: grid; gap: 8px; font-size: 14px; color: var(--soft); max-width: 80ch; line-height: 1.55; }
+.split-table td.up { color: var(--lime); }
+.split-table td.down { color: var(--pink); }

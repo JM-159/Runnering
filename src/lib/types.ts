@@ -30,6 +30,23 @@ export interface Run {
   userAdded?: boolean
   /** Garmin's training-effect label, e.g. AEROBIC_BASE. */
   effect?: string | null
+  /** Per-lap splits from Garmin (usually each kilometre), downloaded for races. */
+  splits?: Lap[] | null
+}
+
+/** One lap of a run, as Garmin recorded it: usually a kilometre by the watch's distance. */
+export interface Lap {
+  km: number
+  sec: number
+  movingSec: number
+  hr: number | null
+  maxHr: number | null
+  /** Steps per minute. */
+  cadence: number | null
+  gainM: number | null
+  lossM: number | null
+  /** Garmin's grade-adjusted pace: what the lap was worth on the flat, in seconds per km. */
+  gapSec: number | null
 }
 
 /** What scripts/garmin_sync.py writes to data/garmin.json. */

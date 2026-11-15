@@ -125,6 +125,7 @@ function toRun(r: Row) {
     efforts: r.efforts && typeof r.efforts === 'object' ? r.efforts : {},
     effect: r.training_effect ?? null,
     event: r.event_type ?? null,
+    splits: Array.isArray(r.splits) ? r.splits : null,
   }
 }
 
@@ -272,6 +273,10 @@ function handler(config: ResolvedConfig): Connect.NextHandleFunction {
     ])
     const reads = [runs, races, profile, health]
     if (!data && reads.every(r => !r.rows.length)) return send(res, 404, { error: 'not_synced', lastAttempt })
+    // Race splits from this PC's copy, for runs whose Supabase row has none (say, a runs table
+    // from before splits were saved there).
+    const fileSplits = new Map(rows(data?.runs).filter((r: Row) => Array.isArray(r?.splits)).map((r: Row) => [r.id, r.splits]))
+    if (fileSplits.size) runs.rows = runs.rows.map((r: Row) => (r.splits || !fileSplits.has(r.id) ? r : { ...r, splits: fileSplits.get(r.id) }))
     const savedAt = reads.map(r => r.savedAt).filter(Boolean).sort().pop()
     const base = data ?? { version: 1, syncedAt: savedAt ?? new Date().toISOString() }
     return send(res, 200, {
