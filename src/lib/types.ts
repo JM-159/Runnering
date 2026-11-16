@@ -32,6 +32,21 @@ export interface Run {
   effect?: string | null
   /** Per-lap splits from Garmin (usually each kilometre), downloaded for races. */
   splits?: Lap[] | null
+  /** Where you walked or stood still, from Garmin's run/walk detection, downloaded for races. */
+  walks?: WalkBreak[] | null
+}
+
+/** A stretch of a run spent walking or standing, by the watch. */
+export interface WalkBreak {
+  /** Watch distance (km) and seconds into the run where it started. */
+  atKm: number
+  atSec: number
+  /** How far and how long. */
+  km: number
+  sec: number
+  hr: number | null
+  /** Standing still rather than walking. */
+  stand: boolean
 }
 
 /** One lap of a run, as Garmin recorded it: usually a kilometre by the watch's distance. */
@@ -151,6 +166,15 @@ export interface Course {
  * steady start, a negative split, or the same pace every kilometre.
  */
 export type PacingScheme = 'effort' | 'steady' | 'negative' | 'even'
+
+/** What you add to a finished race's review: its course, and where you took gels. */
+export interface RaceLog {
+  course?: Course | null
+  /** Km of race distance where you took each gel. */
+  gels?: number[]
+  /** Grams of carbohydrate in each gel. */
+  gelCarbs?: number
+}
 
 /** A race-day strategy: the course, target time, pacing and where the water stations are. */
 export interface RaceStrategy {

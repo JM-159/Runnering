@@ -208,23 +208,76 @@ def lap_of(lap: dict) -> dict | None:
     }
 
 
+def gmt(value: Any) -> dt.datetime | None:
+    try:
+        return dt.datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+
+
+def walks_of(data: dict) -> list[dict] | None:
+    """Where you walked or stood still in a run, from Garmin's run/walk detection (its typed splits).
+
+    Each is the distance and time into the run where it started (by the watch), how far and
+    how long it lasted, and your heart rate. None when the run has no run/walk detection.
+    """
+    parts = [s for s in data.get("splits") or [] if isinstance(s, dict) and str(s.get("type", "")).startswith("RWD_")]
+    parts = [(gmt(s.get("startTimeGMT")), s) for s in parts]
+    parts = sorted((p for p in parts if p[0]), key=lambda p: p[0])
+    if not parts:
+        return None
+    start = parts[0][0]
+    km = 0.0
+    out = []
+    for when, s in parts:
+        meters = num(s.get("distance")) or 0
+        sec = num(s.get("duration")) or 0
+        if s["type"] in ("RWD_WALK", "RWD_STAND") and sec > 0:
+            hr = num(s.get("averageHR"))
+            out.append({
+                "atKm": round(km, 3),
+                "atSec": round((when - start).total_seconds()),
+                "km": round(meters / 1000, 3),
+                "sec": round(sec, 1),
+                "hr": round(hr) if hr else None,
+                "stand": s["type"] == "RWD_STAND",
+            })
+        km += meters / 1000
+    return out
+
+
 def add_splits(garmin, runs: list[dict]) -> int:
-    """Per-lap splits for race runs that don't have them yet, for race reviews. Returns how many races got them."""
+    """Per-lap splits and walk breaks for race runs that don't have them yet, for race reviews.
+    Returns how many races got either."""
     added = 0
     for r in runs:
         if added >= SPLITS_PER_SYNC:
             break
-        if r.get("kind") != "race" or r.get("splits") or not re.fullmatch(r"g\d+", r["id"]):
+        if r.get("kind") != "race" or not re.fullmatch(r"g\d+", r["id"]):
             continue
-        try:
-            data = garmin.get_activity_splits(int(r["id"][1:])) or {}
-        except Exception:  # noqa: BLE001 - try again with the next sync
+        if r.get("splits") and "walks" in r:
             continue
-        laps = [x for x in (lap_of(lap) for lap in data.get("lapDTOs") or [] if isinstance(lap, dict)) if x]
-        if laps:
-            r["splits"] = laps
-            added += 1
-        time.sleep(0.3)
+        got = False
+        if not r.get("splits"):
+            try:
+                data = garmin.get_activity_splits(int(r["id"][1:])) or {}
+                laps = [x for x in (lap_of(lap) for lap in data.get("lapDTOs") or [] if isinstance(lap, dict)) if x]
+                if laps:
+                    r["splits"] = laps
+                    got = True
+            except Exception:  # noqa: BLE001 - try again with the next sync
+                pass
+            time.sleep(0.3)
+        if "walks" not in r:
+            try:
+                walks = walks_of(garmin.get_activity_typed_splits(int(r["id"][1:])) or {})
+                if walks is not None:
+                    r["walks"] = walks
+                    got = True
+            except Exception:  # noqa: BLE001 - try again with the next sync
+                pass
+            time.sleep(0.3)
+        added += got
     return added
 
 
@@ -571,6 +624,7 @@ def supabase_row(run: dict, synced_at: str) -> dict:
         "training_effect": run.get("effect"),
         "event_type": run.get("event"),
         "splits": run.get("splits"),
+        "walks": run.get("walks"),
         "synced_at": synced_at,
     }
 
@@ -694,14 +748,21 @@ def push_to_supabase(
         return None
     db = Supabase(*settings)
     run_rows = [supabase_row(r, synced_at) for r in runs if re.fullmatch(r"g\d+", r["id"])]
-    try:
-        db.upsert("runs", run_rows)
-    except SyncError as err:
-        # A runs table from before race splits were synced has no column for them: save the rest.
-        if "splits" not in err.message:
-            raise
-        run_rows = [{k: v for k, v in row.items() if k != "splits"} for row in run_rows]
-        db.upsert("runs", run_rows)
+    # A runs table from before race splits or walk breaks were synced has no column for them:
+    # save the rest.
+    optional = ["splits", "walks"]
+    while True:
+        try:
+            db.upsert("runs", run_rows)
+            break
+        except SyncError as err:
+            missing = next((c for c in optional if f"'{c}'" in err.message or f'"{c}"' in err.message), None)
+            if not missing:
+                missing = next((c for c in optional if c in err.message), None)
+            if not missing:
+                raise
+            optional.remove(missing)
+            run_rows = [{k: v for k, v in row.items() if k != missing} for row in run_rows]
     # Runs go first: a finished race points at its run.
     saved_runs = {row["id"] for row in run_rows}
     race_rows = [race_row(r, synced_at) for r in races if str(r.get("id", "")).startswith("g-")]
@@ -787,6 +848,8 @@ def main(args: argparse.Namespace) -> dict:
             run["tempC"] = before.get("tempC")
             if before.get("splits"):
                 run["splits"] = before["splits"]
+            if "walks" in before:
+                run["walks"] = before["walks"]
             if before.get("weatherTried"):
                 run["weatherTried"] = True
         else:

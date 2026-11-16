@@ -126,6 +126,7 @@ function toRun(r: Row) {
     effect: r.training_effect ?? null,
     event: r.event_type ?? null,
     splits: Array.isArray(r.splits) ? r.splits : null,
+    walks: Array.isArray(r.walks) ? r.walks : null,
   }
 }
 
@@ -277,6 +278,9 @@ function handler(config: ResolvedConfig): Connect.NextHandleFunction {
     // from before splits were saved there).
     const fileSplits = new Map(rows(data?.runs).filter((r: Row) => Array.isArray(r?.splits)).map((r: Row) => [r.id, r.splits]))
     if (fileSplits.size) runs.rows = runs.rows.map((r: Row) => (r.splits || !fileSplits.has(r.id) ? r : { ...r, splits: fileSplits.get(r.id) }))
+    // Walk breaks the same way.
+    const fileWalks = new Map(rows(data?.runs).filter((r: Row) => Array.isArray(r?.walks)).map((r: Row) => [r.id, r.walks]))
+    if (fileWalks.size) runs.rows = runs.rows.map((r: Row) => (r.walks || !fileWalks.has(r.id) ? r : { ...r, walks: fileWalks.get(r.id) }))
     const savedAt = reads.map(r => r.savedAt).filter(Boolean).sort().pop()
     const base = data ?? { version: 1, syncedAt: savedAt ?? new Date().toISOString() }
     return send(res, 200, {
@@ -346,7 +350,7 @@ const SAMPLE_PLANNED = new Set(['p1', 'p2'])
 
 /**
  * How much of a saved copy is the runner's own rather than the starting sample: a training plan
- * and its settings, its sessions, races and runs they added, race strategies, ratings and check-ins.
+ * and its settings, its sessions, races and runs they added, race strategies and reviews, ratings and check-ins.
  */
 function ownData(s: Row): number {
   const list = (v: unknown) => (Array.isArray(v) ? (v as Row[]) : [])
@@ -354,7 +358,7 @@ function ownData(s: Row): number {
   return (s.plan ? 1 : 0) + (s.planSettings ? 1 : 0)
     + list(s.planned).filter(p => !SAMPLE_PLANNED.has(String(p.id))).length
     + list(s.races).filter(r => !SAMPLE_RACES.has(String(r.id))).length
-    + list(s.userRuns).length + keys(s.strategies) + keys(s.sessionRating) + keys(s.checkIns)
+    + list(s.userRuns).length + keys(s.strategies) + keys(s.raceReviews) + keys(s.sessionRating) + keys(s.checkIns)
 }
 
 /** Earlier versions of the shared copy are kept in data/backups, at most this many... */

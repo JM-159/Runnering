@@ -1,10 +1,10 @@
 // A race-day strategy for one race: import the course as GPX, pick a target time and pacing
 // scheme, enter the water stations, and get the pace for each 5 km and where to take gels.
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, Calendar, Clock, Droplet, FileUp, Info, MapPin, Mountain, Trash2, Zap } from 'lucide-react'
 import { Field, Seg } from '../components/ui'
-import { courseFrom, parseGpx } from '../lib/course'
+import { Profile, kmText, readCourse } from '../components/CourseProfile'
 import { fmtClock, fmtDate, fmtDist, fmtDuration, fmtPace, fmtSpan, parseDay, parseDuration, unit } from '../lib/format'
 import { raceReadiness, rangeText } from '../lib/readiness'
 import { officialKm } from '../lib/review'
@@ -17,13 +17,9 @@ import { useStore } from '../lib/store'
 import { distanceName, type Course, type PacingScheme, type Race, type RaceStrategy } from '../lib/types'
 
 const DEFAULTS: RaceStrategy = { scheme: 'effort', stations: [], gelCarbs: 25 }
-/** GPX files bigger than this aren't read: a race course is far smaller. */
-const MAX_FILE_MB = 20
 /** Above this many grams an hour, Burke et al. 2011 advise it only for runners who have practised it. */
 const PRACTISED_CARBS = 90
 
-/** "km 7.5", with as few decimals as it needs. */
-const kmText = (km: number) => `km ${Number(km.toFixed(2))}`
 const listKm = (kms: number[]) => kms.map(k => Number(k.toFixed(2))).join(', ')
 /** Walking time at each station to choose from, in seconds. */
 const STOP_CHOICES = [0, 10, 15, 30]
@@ -139,9 +135,8 @@ function CourseCard({ race, st, set, gels }: { race: Race; st: RaceStrategy; set
 
   async function load(file: File) {
     setError(null)
-    if (file.size > MAX_FILE_MB * 1024 * 1024) { setError(`This file is over ${MAX_FILE_MB} MB, too big for a race course.`); return }
     try {
-      const c = courseFrom(parseGpx(await file.text()), race.distanceKm, file.name)
+      const c = await readCourse(file, race.distanceKm)
       // With no stations yet, the file's waypoints are the first guess.
       set({ course: c, stations: st.stations.length ? st.stations : c.waypoints.map(w => w.km) })
     } catch (e) {
@@ -175,7 +170,7 @@ function CourseCard({ race, st, set, gels }: { race: Race; st: RaceStrategy; set
             <div><div className="label">Highest</div><div className="big num">{Math.round(Math.max(...course.points.map(p => p.ele)))} m</div></div>
           </div>
           {course.hasElevation
-            ? <Profile course={course} distanceKm={race.distanceKm} stations={st.stations} gels={gels} />
+            ? <Profile course={course} distanceKm={race.distanceKm} markers={st.stations.map(k => ({ km: k, title: `Water station, ${kmText(k)}` }))} markerName="Water station" gels={gels} />
             : <p className="note-plain">This file has no heights, so the course counts as flat.</p>}
         </>
       ) : (
@@ -185,84 +180,6 @@ function CourseCard({ race, st, set, gels }: { race: Race; st: RaceStrategy; set
         </p>
       )}
     </section>
-  )
-}
-
-/** Width of an element, kept up to date as it resizes. */
-function useWidth() {
-  const ref = useRef<HTMLDivElement>(null)
-  const [width, setWidth] = useState(0)
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (!el) return
-    setWidth(el.clientWidth)
-    const ro = new ResizeObserver(([e]) => setWidth(Math.round(e.contentRect.width)))
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
-  return [ref, width] as const
-}
-
-/** The course's height along its length, with 5 km bands, water stations and gels marked. */
-function Profile({ course, distanceKm, stations, gels }: { course: Course; distanceKm: number; stations: number[]; gels: { n: number; km: number }[] }) {
-  const [ref, width] = useWidth()
-  const H = 190
-  const pad = { l: 40, r: 10, t: 26, b: 34 }
-  const low = Math.min(...course.points.map(p => p.ele))
-  // From sea level when the course never goes below it, rather than an axis that starts at −10 m.
-  const lo = low >= 0 ? Math.max(0, Math.floor((low - 5) / 10) * 10) : Math.floor((low - 5) / 10) * 10
-  const hi = Math.max(lo + 20, Math.ceil((Math.max(...course.points.map(p => p.ele)) + 5) / 10) * 10)
-  const w = Math.max(0, width - pad.l - pad.r)
-  const x = (km: number) => pad.l + (km / distanceKm) * w
-  const y = (ele: number) => pad.t + (1 - (ele - lo) / (hi - lo)) * (H - pad.t - pad.b)
-  const line = course.points.map((p, i) => `${i ? 'L' : 'M'}${x(p.km).toFixed(1)},${y(p.ele).toFixed(1)}`).join(' ')
-  const area = `${line} L${x(distanceKm).toFixed(1)},${H - pad.b} L${x(0).toFixed(1)},${H - pad.b} Z`
-  const marks = Array.from({ length: Math.floor(distanceKm / BLOCK_KM) + 1 }, (_, i) => i * BLOCK_KM).filter(k => k <= distanceKm)
-  const step = hi - lo <= 40 ? 10 : hi - lo <= 100 ? 20 : 50
-  const ticks = Array.from({ length: Math.floor((hi - lo) / step) + 1 }, (_, i) => lo + i * step)
-  const heightOf = (km: number) => {
-    const p = course.points
-    const i = Math.min(p.length - 1, Math.max(0, Math.round((km / distanceKm) * (p.length - 1))))
-    return p[i].ele
-  }
-  return (
-    <div ref={ref} className="elev">
-      {width > 0 && (
-        <svg width={width} height={H} role="img" aria-label={`Course profile: ${course.gainM} m of climb and ${course.lossM} m of descent over ${fmtDist(distanceKm, 1)} ${unit()}${gels.length ? `, with gels at ${gels.map(g => kmText(g.km)).join(', ')}` : ''}.`}>
-          {marks.slice(0, -1).map((k, i) => i % 2 === 1 && (
-            <rect key={k} x={x(k)} y={pad.t} width={x(Math.min(distanceKm, k + BLOCK_KM)) - x(k)} height={H - pad.t - pad.b} fill="var(--panel-2)" />
-          ))}
-          {ticks.map(t => (
-            <g key={t}>
-              <line x1={pad.l} x2={pad.l + w} y1={y(t)} y2={y(t)} stroke="var(--line)" />
-              <text x={pad.l - 8} y={y(t) + 4} textAnchor="end" className="elev-axis">{t}</text>
-            </g>
-          ))}
-          <path d={area} fill="var(--panel-3)" opacity={0.9} />
-          <path d={line} fill="none" stroke="var(--text)" strokeWidth={2} strokeLinejoin="round" />
-          {marks.map(k => (
-            <text key={k} x={x(k)} y={H - pad.b + 18} textAnchor={k === 0 ? 'start' : 'middle'} className="elev-axis">{k}</text>
-          ))}
-          <text x={pad.l + w} y={H - pad.b + 18} textAnchor="end" className="elev-axis">{fmtDist(distanceKm, 1)} {unit()}</text>
-          {stations.filter(k => k > 0 && k < distanceKm).map(k => (
-            <path key={`s${k}`} d={`M${x(k)},${H - pad.b - 1} l-4,-7 a4.5,4.5 0 1,0 8,0 z`} fill="var(--cyan)"><title>Water station, {kmText(k)}</title></path>
-          ))}
-          {gels.map(g => (
-            <g key={`g${g.n}`}>
-              <line x1={x(g.km)} x2={x(g.km)} y1={pad.t - 6} y2={y(heightOf(g.km))} stroke="var(--amber)" strokeWidth={1.5} strokeDasharray="3 3" />
-              <circle cx={x(g.km)} cy={pad.t - 12} r={9} fill="var(--amber)" />
-              <text x={x(g.km)} y={pad.t - 8.5} textAnchor="middle" className="elev-gel">{g.n}</text>
-              <title>Gel {g.n}, {kmText(g.km)}</title>
-            </g>
-          ))}
-        </svg>
-      )}
-      <p className="elev-legend muted">
-        <span><i style={{ background: 'var(--cyan)' }} />Water station</span>
-        <span><i style={{ background: 'var(--amber)' }} />Gel</span>
-        <span>Heights in metres, shaded every {BLOCK_KM} km</span>
-      </p>
-    </div>
   )
 }
 
