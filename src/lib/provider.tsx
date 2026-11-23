@@ -9,6 +9,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { dayKey, parseDay, setUnits, startOfDay } from './format'
+import { mergeSaved, rebase } from './merge'
 import { SAMPLE_PLANNED_IDS, SAMPLE_RACE_IDS, buildSample, defaultProfile, sampleHealth } from './sample'
 import { StoreContext, type Saved, type Store, type SyncState } from './store'
 import type { GarminData, Profile } from './types'
@@ -79,38 +80,6 @@ async function pushShared(state: Saved, base: string | null, reset = false): Pro
     if (res.status === 409 && body?.state) return { newer: body as Shared }
   } catch { /* the dev server is down: keep this browser's copy and try again with the next change */ }
   return {}
-}
-
-const byId = <T extends { id: string }>(a: T[], b: T[]) => [...new Map([...a, ...b].map(x => [x.id, x])).values()]
-
-/**
- * This browser's copy joining the shared one for the first time: nothing either has is lost.
- * Races, your own runs and runs you planned yourself are combined; the newer training plan
- * comes with its sessions and settings; this browser's profile wins once it has been filled in.
- */
-function mergeSaved(local: Saved, shared: Saved): Saved {
-  const planFrom = !local.plan ? shared : !shared.plan ? local : local.plan.builtAt > shared.plan.builtAt ? local : shared
-  const ownProfile = local.profileSource === 'garmin' || local.profile.name !== defaultProfile.name
-  return {
-    ...shared,
-    ...local,
-    profile: ownProfile ? local.profile : shared.profile,
-    profileSource: ownProfile ? local.profileSource : shared.profileSource,
-    races: byId(shared.races, local.races),
-    userRuns: byId(shared.userRuns, local.userRuns),
-    hiddenRunIds: [...new Set([...shared.hiddenRunIds, ...local.hiddenRunIds])],
-    hiddenRaceIds: [...new Set([...shared.hiddenRaceIds, ...local.hiddenRaceIds])],
-    planned: [
-      ...byId(shared.planned.filter(p => !p.planId), local.planned.filter(p => !p.planId)),
-      ...planFrom.planned.filter(p => p.planId),
-    ],
-    plan: planFrom.plan,
-    planSettings: planFrom.planSettings,
-    readinessDismissed: planFrom.readinessDismissed,
-    singleRunDismissed: planFrom.singleRunDismissed,
-    sessionRating: { ...shared.sessionRating, ...local.sessionRating },
-    checkDismissed: [...new Set([...(shared.checkDismissed ?? []), ...(local.checkDismissed ?? [])])].slice(-40),
-  }
 }
 
 /** Fill the profile from Garmin once, unless the user has already made it their own. */
@@ -187,9 +156,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   /** Whether this browser had a copy of its own before this visit, as opposed to the sample defaults. */
   const hadLocal = useRef((() => { try { return localStorage.getItem(KEY) !== null } catch { return false } })())
 
+  /** The shared copy as of `sharedAt`, to see what changed here since when another browser saved first. */
+  const baseCopy = useRef<Saved | null>(null)
+  /** Changes of this browser's own so far, to tell whether one is still waiting after a save. */
+  const changes = useRef(0)
+  /** Saves queued or on their way. */
+  const pending = useRef(0)
+  /** The copy this visit started with: the effect's first run isn't a change. */
+  const initial = useRef<Saved | null>(null)
+  if (initial.current === null) initial.current = saved
+
   const adopt = useCallback((shared: Shared) => {
     const state = { ...fresh(), ...shared.state }
     sharedAt.current = shared.savedAt
+    baseCopy.current = state
     generation.current++
     // The copy and the note saying which shared copy it matches are written together. Written
     // apart, a reload in between left a stale copy marked as up to date, and its next save
@@ -207,21 +187,46 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const gen = generation.current
     const reset = resetting.current
     resetting.current = false
+    const upTo = changes.current
+    pending.current++
     queue.current = queue.current.then(async () => {
-      if (gen !== generation.current) return
-      const joining = !readMeta()?.savedAt
-      const reply = await pushShared(state, sharedAt.current, reset)
-      if (reply.savedAt) {
-        sharedAt.current = reply.savedAt
-        writeMeta({ savedAt: reply.savedAt, dirty: false })
-      } else if (reply.newer && joining) {
-        // Another browser saved first while this one was joining: combine the two, then save that.
-        sharedAt.current = reply.newer.savedAt
-        generation.current++
-        setSaved(mergeSaved(state, { ...fresh(), ...reply.newer.state }))
-      } else if (reply.newer) {
-        // Another browser saved since this one last read: its copy wins.
-        adopt(reply.newer)
+      try {
+        if (gen !== generation.current) return
+        const joining = !readMeta()?.savedAt
+        const base = sharedAt.current
+        const baseState = baseCopy.current
+        const reply = await pushShared(state, base, reset)
+        // This tab took another copy while the save was on its way, so the reply no longer
+        // describes what it shows. Marking that copy as saved let its next save replace newer data.
+        if (gen !== generation.current) return
+        if (reply.savedAt) {
+          sharedAt.current = reply.savedAt
+          baseCopy.current = state
+          // Still unsaved while a later change waits for its own save, so a reload keeps it.
+          writeMeta({ savedAt: reply.savedAt, dirty: changes.current !== upTo })
+        } else if (reply.newer && joining) {
+          // Another browser saved first while this one was joining: combine the two, then save that.
+          const theirs = { ...fresh(), ...reply.newer.state }
+          sharedAt.current = reply.newer.savedAt
+          baseCopy.current = theirs
+          generation.current++
+          setSaved(current => mergeSaved(current, theirs))
+        } else if (reply.newer && reply.newer.savedAt !== base && baseState) {
+          // Another browser saved since this one last read: apply what changed here to its copy,
+          // then save that, rather than dropping this browser's changes.
+          const theirs = { ...fresh(), ...reply.newer.state }
+          sharedAt.current = reply.newer.savedAt
+          baseCopy.current = theirs
+          generation.current++
+          resetting.current = reset
+          setSaved(current => rebase(state, current, rebase(baseState, state, theirs)))
+        } else if (reply.newer) {
+          // Refused although based on the latest copy (the guard against replacing your data
+          // with the sample), or nothing to compare against: the shared copy wins.
+          adopt(reply.newer)
+        }
+      } finally {
+        pending.current--
       }
     })
   }, [adopt])
@@ -239,16 +244,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return
       }
       sharedAt.current = shared.savedAt
-      if (!meta?.savedAt && !hadLocal.current) {
+      const theirs = { ...fresh(), ...shared.state }
+      baseCopy.current = theirs
+      if (meta?.dirty) {
+        // Changes not saved yet: made before the shared copy answered, while the dev server was
+        // down, or just before a reload. Combine them with the shared copy and save that. Pushing
+        // this copy as it was could replace newer data; taking the shared copy dropped them.
+        setSaved(mergeSaved(local, theirs))
+      } else if (!meta?.savedAt && !hadLocal.current) {
         // A browser that has never used Runnering simply takes the shared copy.
         adopt(shared)
       } else if (!meta?.savedAt) {
         // This browser's own copy joins the shared one for the first time.
-        const merged = mergeSaved(local, { ...fresh(), ...shared.state })
-        setSaved(merged)
-      } else if (meta.dirty && meta.savedAt === shared.savedAt) {
-        // Changes made here while the dev server was down: save them now.
-        push(local)
+        setSaved(mergeSaved(local, theirs))
       } else {
         // No changes of this browser's own to save: the shared copy is the one to show, even
         // when the note says this copy already matches it.
@@ -259,7 +267,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const onVisible = () => {
       if (document.visibilityState !== 'visible' || !sharing.current) return
       fetchShared().then(shared => {
-        if (shared && shared.savedAt !== sharedAt.current && !readMeta()?.dirty) adopt(shared)
+        // Only a newer copy (a slow reply can be older than this tab's own last save), and not
+        // while this browser has changes waiting or a save on its way.
+        const newer = shared && (!sharedAt.current || shared.savedAt > sharedAt.current)
+        if (shared && newer && !readMeta()?.dirty && pending.current === 0) adopt(shared)
       })
     }
     document.addEventListener('visibilitychange', onVisible)
@@ -269,7 +280,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     try { localStorage.setItem(KEY, JSON.stringify(saved)) } catch { /* keep working in memory */ }
     if (fromShared.current) { fromShared.current = false; return }
-    if (!sharing.current) return
+    if (saved === initial.current) return // the first render: nothing has changed yet
+    changes.current++
+    if (!sharing.current) {
+      // Before the shared copy has answered, or without the dev server: note that this copy has
+      // unsaved changes, so they are combined with the shared copy rather than replaced by it.
+      writeMeta({ savedAt: readMeta()?.savedAt ?? null, dirty: true })
+      return
+    }
     writeMeta({ savedAt: sharedAt.current, dirty: true })
     const timer = setTimeout(() => push(saved), PUSH_DELAY_MS)
     return () => clearTimeout(timer)
