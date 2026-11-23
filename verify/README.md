@@ -66,9 +66,16 @@ covers every behaviour up to the depth it reaches, and three minutes of random b
 100 steps. All ba21f4b violations above were found within 27 steps.
 
 The first run on the fixed design found one more way to lose an edit, in the fixes themselves
-(fix 6 below), at 29 steps. After fixing it, the never-used case (`fixed-never.cfg`) passed
-every behaviour up to 30 steps (54.8 million distinct states). The searches and random runs of
-the other cases were in progress when this was written.
+(fix 6 below), at 29 steps. After fixing it, on 23 Nov 2026, neither property failed:
+
+| Config | Second browser starts | Every behaviour up to | Random behaviours (up to 100 steps) |
+|---|---|---|---|
+| `fixed-never.cfg` | never used | 30 steps, 54.8 million distinct states | 69.7 million states |
+| `fixed-stale.cfg` | with the starting sample marked as up to date | 31 steps, 39.0 million distinct states | 165 million states |
+| `fixed-offline.cfg` | with a race strategy saved without the dev server | 27 steps, 52.3 million distinct states | 191 million states |
+
+Each also covers the second browser starting synced. This is strong evidence, not a proof:
+behaviours longer than these, or outside the bounds below, aren't all checked.
 
 **What TLC found in ba21f4b, and the fixes**
 
