@@ -10,6 +10,10 @@ right; matching the model to the TypeScript is still a reading of the code, not 
   all six are now fixed.
 - `lean/` holds Lean 4 proofs of the maths behind the race strategy and race review pages.
 
+The app's own tests are in `../tests` (`npm test`; the ones in `tests/local` use your data and
+skip where it isn't there). GitHub runs the type-check, the tests, a build and the Lean proofs on
+every push and pull request (`.github/workflows/check.yml`).
+
 ## Tools
 
 Installed outside the repo on 2026-11-23:
