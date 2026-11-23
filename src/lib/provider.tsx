@@ -165,6 +165,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   /** The copy this visit started with: the effect's first run isn't a change. */
   const initial = useRef<Saved | null>(null)
   if (initial.current === null) initial.current = saved
+  /** The copy as last rendered, for save replies to compare against. */
+  const latest = useRef(saved)
+  latest.current = saved
 
   const adopt = useCallback((shared: Shared) => {
     const state = { ...fresh(), ...shared.state }
@@ -218,12 +221,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           sharedAt.current = reply.newer.savedAt
           baseCopy.current = theirs
           generation.current++
-          resetting.current = reset
+          // Keep "Undo my changes" for the save that follows, including one pressed since this
+          // save was sent: dropping it got the next save refused by the guard below.
+          resetting.current = resetting.current || reset
           setSaved(current => rebase(state, current, rebase(baseState, state, theirs)))
         } else if (reply.newer) {
           // Refused although based on the latest copy (the guard against replacing your data
-          // with the sample), or nothing to compare against: the shared copy wins.
-          adopt(reply.newer)
+          // with the sample), or nothing to compare against: the shared copy wins, with any
+          // change made here since this save was sent applied to it.
+          const current = latest.current
+          if (current === state) {
+            adopt(reply.newer)
+          } else {
+            const theirs = { ...fresh(), ...reply.newer.state }
+            sharedAt.current = reply.newer.savedAt
+            baseCopy.current = theirs
+            generation.current++
+            setSaved(rebase(state, current, theirs))
+          }
         }
       } finally {
         pending.current--

@@ -6,7 +6,8 @@ import { defaultProfile } from './sample'
 import type { Saved } from './store'
 
 const byId = <T extends { id: string }>(a: T[], b: T[]) => [...new Map([...a, ...b].map(x => [x.id, x])).values()]
-const keyed = <V>(a?: Record<string, V>, b?: Record<string, V>): Record<string, V> => ({ ...(a ?? {}), ...(b ?? {}) })
+const keyed = <V>(a?: Record<string, V>, b?: Record<string, V>): Record<string, V> | undefined =>
+  (a || b ? { ...(a ?? {}), ...(b ?? {}) } : undefined)
 
 /**
  * Two copies with nothing in common to compare against: nothing either has is lost.
@@ -36,7 +37,9 @@ export function mergeSaved(local: Saved, shared: Saved): Saved {
     readinessDismissed: planFrom.readinessDismissed,
     singleRunDismissed: planFrom.singleRunDismissed,
     sessionRating: keyed(shared.sessionRating, local.sessionRating),
-    checkDismissed: [...new Set([...(shared.checkDismissed ?? []), ...(local.checkDismissed ?? [])])].slice(-40),
+    checkDismissed: shared.checkDismissed || local.checkDismissed
+      ? [...new Set([...(shared.checkDismissed ?? []), ...(local.checkDismissed ?? [])])].slice(-40)
+      : undefined,
     // Combined key by key: a joining browser's own strategies used to replace the shared ones.
     strategies: keyed(shared.strategies, local.strategies),
     raceReviews: keyed(shared.raceReviews, local.raceReviews),
@@ -92,11 +95,13 @@ export function rebase(base: Saved, mine: Saved, theirs: Saved): Saved {
   out.userRuns = rebaseList(base.userRuns, mine.userRuns, theirs.userRuns)
   out.hiddenRunIds = rebaseSet(base.hiddenRunIds, mine.hiddenRunIds, theirs.hiddenRunIds)
   out.hiddenRaceIds = rebaseSet(base.hiddenRaceIds, mine.hiddenRaceIds, theirs.hiddenRaceIds)
-  out.checkDismissed = rebaseSet(base.checkDismissed, mine.checkDismissed, theirs.checkDismissed).slice(-40)
-  out.sessionRating = rebaseRecord(base.sessionRating, mine.sessionRating, theirs.sessionRating)
-  out.checkIns = rebaseRecord(base.checkIns, mine.checkIns, theirs.checkIns)
-  out.strategies = rebaseRecord(base.strategies, mine.strategies, theirs.strategies)
-  out.raceReviews = rebaseRecord(base.raceReviews, mine.raceReviews, theirs.raceReviews)
+  // Fields that neither copy has stay missing, so a merge doesn't change the saved copy for nothing.
+  const any = (k: keyof Saved) => base[k] !== undefined || mine[k] !== undefined || theirs[k] !== undefined
+  if (any('checkDismissed')) out.checkDismissed = rebaseSet(base.checkDismissed, mine.checkDismissed, theirs.checkDismissed).slice(-40)
+  if (any('sessionRating')) out.sessionRating = rebaseRecord(base.sessionRating, mine.sessionRating, theirs.sessionRating)
+  if (any('checkIns')) out.checkIns = rebaseRecord(base.checkIns, mine.checkIns, theirs.checkIns)
+  if (any('strategies')) out.strategies = rebaseRecord(base.strategies, mine.strategies, theirs.strategies)
+  if (any('raceReviews')) out.raceReviews = rebaseRecord(base.raceReviews, mine.raceReviews, theirs.raceReviews)
   const group = same(planGroup(base), planGroup(mine)) ? theirs : mine
   Object.assign(out, {
     plan: group.plan, planSettings: group.planSettings,

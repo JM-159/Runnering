@@ -287,9 +287,14 @@ Receive(t) ==
                                                          !.fx = "change"]]
                /\ UNCHANGED local
           [] FIXES /\ r.ver # r.base ->   \* fixed: another browser saved first, so rebase this tab's changes on its copy and save again
-               /\ tab' = [tab EXCEPT ![t] = [T1 EXCEPT !.at = r.ver, !.bd = r.data, !.q = Invalidate(@), !.resetting = r.rs,
+               /\ tab' = [tab EXCEPT ![t] = [T1 EXCEPT !.at = r.ver, !.bd = r.data, !.q = Invalidate(@),
+                                                         !.resetting = T.resetting \/ r.rs,   \* keeps an Undo pressed since
                                                          !.saved = ThreeWay(r.sent, T.saved, ThreeWay(r.bd, r.sent, r.data)),
                                                          !.fx = "change"]]
+               /\ UNCHANGED local
+          [] FIXES /\ T.saved # r.sent ->    \* fixed: refused by the guard, but changes made since are applied to the server's copy
+               /\ tab' = [tab EXCEPT ![t] = [T1 EXCEPT !.at = r.ver, !.bd = r.data, !.q = Invalidate(@),
+                                                         !.saved = ThreeWay(r.sent, T.saved, r.data), !.fx = "change"]]
                /\ UNCHANGED local
           [] OTHER ->                         \* conflict: the server's copy wins
                /\ tab' = [tab EXCEPT ![t] = AdoptTab(T1, r)]

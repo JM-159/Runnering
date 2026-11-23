@@ -26,7 +26,8 @@ for c in fixed-never fixed-stale fixed-offline; do
   out=$STATES/$c-bfs.txt
   timeout "$BFS_SEC" "$J" -XX:+UseParallelGC -Xmx6g -cp "$JAR" tlc2.TLC -workers auto -deadlock -config $c.cfg -metadir "$STATES/$c" MC.tla > "$out" 2>&1
   v=$(grep -oE 'Invariant \w+ is violated|No error has been found' "$out")
-  d=$(grep Progress "$out" | tail -1 | sed -E 's/.*Progress\(([0-9]+)\).* ([0-9,]+) distinct states found.*/every behaviour up to \1 steps, \2 distinct states/')
+  # TLC's depth counts the first state, so depth N covers every behaviour of N - 1 steps.
+  d=$(grep Progress "$out" | tail -1 | sed -E 's/.*Progress\(([0-9]+)\).* ([0-9,]+) distinct states found.*/\1 \2/' | awk '{ print "every behaviour up to " $1 - 1 " steps, " $2 " distinct states" }')
   echo "== $c search: ${v:-no violation} ($d)"
   [ -n "$v" ] && [ "$v" != "No error has been found" ] && node trace.cjs "$out" | tail -n +2 | sed 's/^/     /'
   rm -rf "$STATES/$c"

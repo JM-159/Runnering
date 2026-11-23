@@ -6,7 +6,8 @@ right; matching the model to the TypeScript is still a reading of the code, not 
 - `tla/` is a TLA+ model of how your data is saved across browser tabs and the dev server
   (`src/lib/provider.tsx`, `src/lib/merge.ts` and `stateHandler` in `garmin-plugin.ts`). TLC
   checks every order the events can happen in, within the bounds below. It found five ways to
-  lose data in the code as of commit ba21f4b, which are now fixed.
+  lose data in the code as of commit ba21f4b, and a sixth in the first version of the fixes;
+  all six are now fixed.
 - `lean/` holds Lean 4 proofs of the maths behind the race strategy and race review pages.
 
 ## Tools
@@ -62,11 +63,12 @@ and guard. Your data is a set of items: list entries (races, your own runs) and 
 The fixed design is too large to check exhaustively (a run passed 123 million distinct states
 without finishing), so each `fixed-*` config gets six minutes of breadth-first search, which
 covers every behaviour up to the depth it reaches, and three minutes of random behaviours up to
-100 steps. On the model before its last two changes (a refused save based on the latest copy
-takes the server's copy; a joining browser combines first), the never-used case passed every
-behaviour up to 30 steps (54 million distinct states) and 222 million states of random
-behaviours. All ba21f4b violations above were found within 27 steps. The run on the final
-model is in progress; its results will be added here.
+100 steps. All ba21f4b violations above were found within 27 steps.
+
+The first run on the fixed design found one more way to lose an edit, in the fixes themselves
+(fix 6 below), at 29 steps. After fixing it, the never-used case (`fixed-never.cfg`) passed
+every behaviour up to 30 steps (54.8 million distinct states). The searches and random runs of
+the other cases were in progress when this was written.
 
 **What TLC found in ba21f4b, and the fixes**
 
@@ -91,9 +93,15 @@ model is in progress; its results will be added here.
    *Fix:* a three-way merge (`rebase` in `src/lib/merge.ts`): what this browser added, edited or
    removed since its last copy is applied to the newer copy, which is then saved. Where both
    changed the same entry, this browser's change wins; the training plan counts as one setting.
+6. *Found in the first version of these fixes:* "Undo my changes" pressed while a save was on its
+   way lost its Undo flag when that save conflicted, so the empty save that followed was refused
+   by the server's guard, and taking the server's copy then dropped any edit made since. *Fix:*
+   a conflict keeps a pending Undo, and when the guard refuses a save, changes made since it was
+   sent are applied to the server's copy instead of being dropped.
 
 Findings 4 and 5 first showed up in runs with the earlier fixes switched on; both come from
-code that was unchanged in ba21f4b.
+code that was unchanged in ba21f4b. Merges also leave fields that neither copy has missing,
+so a merge doesn't change the saved copy for nothing.
 
 **Checked in the app** (23 Nov 2026, then put back exactly as it was): with a tab open, another
 "browser" saved a change through the API and the tab then saved a different one. The tab's save
