@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Clock, Footprints, Info, LayoutGrid, Sun, Trophy } from 'lucide-react'
 import { addDays, daysBetween, fmtDate, fmtDist, fmtDuration, fmtPace, fmtSpan, startOfWeek, unit } from '../lib/format'
+import { heartbeatTrend, type HeartbeatTrend } from '../lib/heartbeat'
 import { avg, fitness, lastDays, linearFit, monthBuckets, notNull, paceOf, records, runDate, sum, totalPace } from '../lib/stats'
 import { useStore } from '../lib/store'
 import { EFFORTS, type Run } from '../lib/types'
@@ -21,7 +22,6 @@ const FORM = [
   { label: 'Ground contact', unit: 'ms', dp: 0, up: false, why: 'Time each foot spends on the ground. Shorter is springier.', get: (r: Run) => r.gctMs },
   { label: 'Vertical oscillation', unit: 'cm', dp: 1, up: false, why: 'How much you bounce. Less bounce sends more energy forward.', get: (r: Run) => r.vertOscCm },
   { label: 'Vertical ratio', unit: '%', dp: 1, up: false, why: 'Bounce as a share of stride length.', get: (r: Run) => (r.vertOscCm && r.strideM ? r.vertOscCm / r.strideM : null) },
-  { label: 'Distance per heartbeat', unit: 'm', dp: 2, up: true, why: 'Metres covered per heartbeat on easy runs. Rises as aerobic fitness builds.', get: (r: Run) => (r.avgHr ? 1000 / paceOf(r) * 60 / r.avgHr : null) },
 ]
 
 export default function Analytics({ tab = 'overview' }: { tab?: string }) {
@@ -44,7 +44,10 @@ export default function Analytics({ tab = 'overview' }: { tab?: string }) {
     const flat = isNaN(change) || Math.abs(change) < 0.5 * 10 ** -m.dp
     return { ...m, now, change, flat, good: !flat && change > 0 === m.up, series: months.map(b => avg(b.runs.map(m.get).filter(notNull))).filter(v => !isNaN(v)) }
   }).filter(m => !isNaN(m.now))
-  const improving = form.filter(m => m.good).length
+  // Outdoor easy runs of 4 km or more only, whatever the treadmill switch says: see heartbeat.ts.
+  const beat = heartbeatTrend(all, today)
+  const improving = form.filter(m => m.good).length + (beat.verdict === 'up' ? 1 : 0)
+  const tracked = form.length + (beat.now != null ? 1 : 0)
 
   // ---- conditions ----
   const hot = lastDays(runs, today, 150).filter(r => steady(r) && r.tempC != null)
@@ -68,7 +71,7 @@ export default function Analytics({ tab = 'overview' }: { tab?: string }) {
           <button key={id} role="tab" className="tab" aria-selected={active === id} onClick={() => { window.location.hash = `#/analytics/${id}` }}>
             <Icon size={17} />{label}
             {id === 'records' && recList.length > 0 && <span className="count">{recList.length}</span>}
-            {id === 'form' && form.length > 0 && <span className={`count${improving > form.length / 2 ? ' good' : ''}`}>{improving}/{form.length}</span>}
+            {id === 'form' && tracked > 0 && <span className={`count${improving > tracked / 2 ? ' good' : ''}`}>{improving}/{tracked}</span>}
           </button>
         ))}
       </div>
@@ -143,7 +146,7 @@ export default function Analytics({ tab = 'overview' }: { tab?: string }) {
             </a>
             <a className="card" href="#/analytics/form">
               <div className="label">Form</div>
-              <div className={`big num${improving > form.length / 2 ? ' up' : ''}`}>{improving}/{form.length}<small>improving</small></div>
+              <div className={`big num${improving > tracked / 2 ? ' up' : ''}`}>{improving}/{tracked}<small>improving</small></div>
               <p>Tracked form measures trending the right way over the last 2 months.</p>
             </a>
             <a className="card" href="#/analytics/conditions">
@@ -169,7 +172,7 @@ export default function Analytics({ tab = 'overview' }: { tab?: string }) {
           <Extremes runs={runs} weekStart={profile.weekStart} />
         </div>
       ) : active === 'form' ? (
-        form.length ? (
+        tracked ? (
           <div className="cards form-cards">
             {form.map(m => (
               <section className="card" key={m.label}>
@@ -183,6 +186,7 @@ export default function Analytics({ tab = 'overview' }: { tab?: string }) {
                 <div className="rec-foot"><span>{m.why}</span></div>
               </section>
             ))}
+            {beat.now != null && <HeartbeatCard t={beat} />}
           </div>
         ) : <div className="card empty"><strong>No form data in the last 2 months</strong>Cadence and stride come from a running watch. Runs added by hand don't include them.</div>
       ) : (
@@ -301,6 +305,36 @@ function Vo2Trend({ runs, today }: { runs: Run[]; today: Date }) {
         ))}
       </svg>
     </>
+  )
+}
+
+/** Distance per heartbeat on outdoor easy runs of 4 km or more, compared by the middle value. */
+function HeartbeatCard({ t }: { t: HeartbeatTrend }) {
+  const color = t.verdict === 'up' ? 'var(--lime)' : t.verdict === 'down' ? 'var(--pink)' : 'var(--muted)'
+  const tag = { up: 'Improving', down: 'Slipping', flat: 'Steady', few: 'Too few runs' }[t.verdict]
+  const runs = (n: number) => `${n} run${n === 1 ? '' : 's'}`
+  return (
+    <section className="card">
+      <div className="card-head">
+        <span className="label">Distance per heartbeat</span>
+        <span className="tag" style={{ ['--c' as string]: color }}>{tag}</span>
+      </div>
+      <div className="rec-time num">{t.now!.toFixed(2)}<span className="unit">m</span></div>
+      <p className={`num ${t.verdict === 'up' ? 'up' : t.verdict === 'down' ? 'down' : 'muted'}`}>
+        {t.change == null
+          ? `${runs(t.nNow)} in the last 2 months and ${runs(t.nBefore)} before: at least 3 each are needed to compare`
+          : t.verdict === 'flat'
+            ? `No real change vs the 2 months before (${runs(t.nNow)} and ${runs(t.nBefore)})`
+            : `${t.change > 0 ? '+' : '−'}${Math.abs(t.change).toFixed(2)} m vs the 2 months before (${runs(t.nNow)} and ${runs(t.nBefore)})`}
+      </p>
+      <Spark values={t.months.map(m => m.value)} color={color} label={`Distance per heartbeat by month: ${t.months.map(m => `${m.label} ${m.value.toFixed(2)} m from ${runs(m.runs)}`).join(', ')}`} />
+      {t.months.length > 0 && t.months[t.months.length - 1].label !== t.thisMonth && (
+        <p className="muted" style={{ fontSize: 13, marginTop: 6 }}>The line ends in {t.months[t.months.length - 1].label}: later months have fewer than 2 runs that count.</p>
+      )}
+      <div className="rec-foot">
+        <span>Metres covered per heartbeat on outdoor easy runs of 4 km or more. It rises as aerobic fitness builds; a lasting drop can be an early sign of tiredness or illness. Hilly routes lower it.</span>
+      </div>
+    </section>
   )
 }
 
