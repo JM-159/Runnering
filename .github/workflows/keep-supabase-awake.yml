@@ -1,0 +1,49 @@
+# Keeps the Supabase project from being paused. On the free plan Supabase pauses a project
+# after about a week without API requests (on 23 Nov 2026 it paused, and a sync's upload was
+# lost until it was resumed by hand). This makes two requests a day with the publishable key,
+# neither of which can read your data (the public role has no access to any table):
+#  1. the auth service's health check, which must answer 200;
+#  2. the database function public.keep_alive(), which returns only the server's clock, so
+#     the database itself sees a query. Until that function exists this step only warns;
+#     the SQL to add it is in supabase/keep_alive.sql. The secret key is never used here.
+#
+# Needs two repository secrets: SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY.
+name: Keep Supabase awake
+
+on:
+  schedule:
+    - cron: '17 1 * * *' # every day at 01:17 UTC (09:17 in Malaysia)
+  workflow_dispatch: # run it by hand from the Actions tab
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Touch Supabase
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_PUBLISHABLE_KEY" ]; then
+            echo "::error::Add the SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY repository secrets."
+            exit 1
+          fi
+          url=${SUPABASE_URL%/}
+          health=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 \
+            -H "apikey: $SUPABASE_PUBLISHABLE_KEY" "$url/auth/v1/health")
+          echo "Auth health check: HTTP $health"
+          db=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 -X POST \
+            -H "apikey: $SUPABASE_PUBLISHABLE_KEY" -H 'Content-Type: application/json' -d '{}' \
+            "$url/rest/v1/rpc/keep_alive")
+          echo "Database keep_alive(): HTTP $db"
+          if [ "$db" = "404" ]; then
+            echo "::warning::public.keep_alive() doesn't exist yet, so only the auth service was touched. Run supabase/keep_alive.sql once in the Supabase SQL editor."
+          elif [ "$db" != "200" ]; then
+            echo "::error::The database didn't answer (HTTP $db). If the project is paused, resume it from the Supabase dashboard."
+            exit 1
+          fi
+          # A failed health check (such as 5xx while paused) fails the run, so GitHub emails you.
+          [ "$health" = "200" ]
