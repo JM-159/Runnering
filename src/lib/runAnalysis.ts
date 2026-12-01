@@ -20,7 +20,7 @@ const MIN_SIMILAR = 3
 const EFFORT_CHANGE = 0.05
 /** Climb per km at least this much above usual, and at least 8 m/km, counts as hillier. */
 const HILLIER = 1.6
-const HILLY_M_PER_KM = 8
+export const HILLY_M_PER_KM = 8
 /** Degrees warmer than usual that count as hotter. */
 const HOTTER_C = 3
 /** Heart rate rising this share from the first half to the second, at the same flat-ground pace. */
@@ -32,12 +32,14 @@ export type Tone = 'good' | 'note' | 'warn'
 export interface Point { tone: Tone; text: string }
 export interface Option { value: string; label: string }
 export interface Question { key: string; text: string; options: Option[] }
+/** One per-km lap, as the elevation and heart-rate chart draws it. */
+export interface ElevationLap { km: number; gainM: number; lossM: number; hr: number | null; movingSec: number; gapSec: number | null }
 export interface RunAnalysis {
   headline: string
   points: Point[]
   question: Question | null
   /** The elevation from the per-km laps, when there are any. */
-  elevation: { gainM: number; lossM: number; laps: { km: number; gainM: number; lossM: number }[] } | null
+  elevation: { gainM: number; lossM: number; laps: ElevationLap[] } | null
 }
 
 const EASY_GROUP: RunKind[] = ['easy', 'long', 'recovery']
@@ -263,9 +265,24 @@ export function analyseRun(run: Run, runs: Run[], planned: PlannedRun[]): RunAna
     ? {
         gainM: laps.reduce((a, l) => a + (l.gainM ?? 0), 0),
         lossM: laps.reduce((a, l) => a + (l.lossM ?? 0), 0),
-        laps: laps.map(l => ({ km: l.km, gainM: l.gainM ?? 0, lossM: l.lossM ?? 0 })),
+        laps: laps.map(l => ({ km: l.km, gainM: l.gainM ?? 0, lossM: l.lossM ?? 0, hr: l.hr, movingSec: l.movingSec, gapSec: l.gapSec })),
       }
     : null
 
   return { headline, points, question: questions[0] ?? null, elevation }
+}
+
+/** A lap that climbs at least HILLY_M_PER_KM metres per km. */
+export const isClimb = (l: ElevationLap) => l.km > 0 && l.gainM / l.km >= HILLY_M_PER_KM
+
+/**
+ * Heart rate on the climbing laps against the rest, weighted by distance. Null unless both kinds
+ * of lap have a heart rate.
+ */
+export function climbHeartRate(laps: ElevationLap[]): { climbKm: number; climbHr: number; otherHr: number } | null {
+  const withHr = laps.filter(l => l.hr != null && l.km > 0)
+  const mean = (ls: ElevationLap[]) => ls.reduce((a, l) => a + l.hr! * l.km, 0) / ls.reduce((a, l) => a + l.km, 0)
+  const climbs = withHr.filter(isClimb), rest = withHr.filter(l => !isClimb(l))
+  if (!climbs.length || !rest.length) return null
+  return { climbKm: climbs.length, climbHr: Math.round(mean(climbs)), otherHr: Math.round(mean(rest)) }
 }

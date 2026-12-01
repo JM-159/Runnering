@@ -2,7 +2,7 @@
 
 import { describe, expect, test } from 'vitest'
 import { mergeSaved, rebase } from '../src/lib/merge'
-import { ANSWERS, analyseRun, similarRuns } from '../src/lib/runAnalysis'
+import { ANSWERS, analyseRun, climbHeartRate, isClimb, similarRuns } from '../src/lib/runAnalysis'
 import type { Saved } from '../src/lib/store'
 import type { Lap, PlannedRun, Run } from '../src/lib/types'
 
@@ -87,6 +87,19 @@ describe('the laps', () => {
     const a = analyseRun(run(20, 395, 152, { splits, distanceKm: 4 }), usual, [])
     expect(a.points.some(p => /biggest climb was km 2: 25 m up, at 160 bpm/.test(p.text))).toBe(true)
     expect(a.elevation).toMatchObject({ gainM: 27, lossM: 25 })
+  })
+  test('each elevation lap keeps its heart rate and pace for the chart', () => {
+    const splits = [lap(390, 148, { gainM: 2, lossM: 1 }), lap(430, 162, { gainM: 25, lossM: 0, gapSec: 380 })]
+    const a = analyseRun(run(20, 410, 155, { splits, distanceKm: 2 }), usual, [])
+    expect(a.elevation!.laps[1]).toMatchObject({ hr: 162, movingSec: 430, gapSec: 380 })
+  })
+  test('heart rate on climbing km against the rest, weighted by distance', () => {
+    const el = (km: number, gainM: number, hr: number | null) => ({ km, gainM, lossM: 0, hr, movingSec: 390 * km, gapSec: null })
+    expect(climbHeartRate([el(1, 2, 140), el(1, 20, 160), el(1, 9, 156), el(0.5, 0, 150)]))
+      .toEqual({ climbKm: 2, climbHr: 158, otherHr: 143 })
+    expect(climbHeartRate([el(1, 2, 140), el(1, 3, 142)])).toBeNull() // no climbs
+    expect(climbHeartRate([el(1, 2, 140), el(1, 20, null)])).toBeNull() // no heart rate on the climb
+    expect(isClimb(el(0.5, 4, 150))).toBe(true) // 8 m per km on a half-km lap
   })
   test('no laps: no elevation profile', () => {
     expect(analyseRun(run(20, 390, 150), usual, []).elevation).toBeNull()
