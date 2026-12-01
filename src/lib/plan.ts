@@ -737,6 +737,11 @@ interface SegmentOptions {
    * there rather than from the average of the taper, race and easy weeks just before this part.
    */
   resumeKm?: number
+  /**
+   * In a part after the first, the biggest week of the plan so far, in km, as checkPlan counts
+   * it. This part's first week grows no more than a week may from it (LIMITS.growth).
+   */
+  biggestKm?: number
   /** The last sweat-rate test in earlier parts, YYYY-MM-DD, so tests stay SWEAT_TEST_DAYS apart. */
   lastSweatTest?: string | null
 }
@@ -750,7 +755,7 @@ interface Segment {
   race: Race | null
   raceInPlan: boolean
   strengthWeeks: number
-  /** The biggest week before the taper, in km. */
+  /** The biggest week before the taper, in km, or the first week when the part starts in its taper. */
   peakKm: number
   lastSweatTest: string | null
 }
@@ -849,7 +854,16 @@ function buildSegment(settings: PlanSettings, method: TrainingMethod, ctx: PlanC
   const goalPhase = (opt.weekTotal ?? nWeeks) - opt.weekOffset - (opt.goalType === 'marathon' ? MARATHON_PACE_WEEKS : RACE_PHASE_WEEKS)
   const startLongAt = (rate: number) => Math.max(typicalLong, method.long.share * base, 0.9 * priorLong,
     longBuild && recentLong < longMax ? Math.min(longMax, recentLong * (1 + rate)) : 0)
-  const firstLong = (rate: number) => (hasLong ? Math.min(startCap, method.long.maxKm, timeKm, startLongAt(rate)) : 0)
+  // The rest of the week has room for at least a short run or two on your other training days.
+  const others = hasLong ? days.length - 1 : days.length
+  const minOthers = sum([wantHard ? MIN_HARD_KM : MIN_EASY_KM, MIN_EASY_KM].slice(0, Math.min(2, others)), k => k)
+  // After a race on the way, the first week grows no more than any week may on the plan's biggest
+  // so far. That matters when the plan started in that race's taper: its biggest week is then a
+  // taper week, which can be well under a long run near your recent longest plus the short runs.
+  const startMax = opt.biggestKm != null ? opt.biggestKm * (1 + growth) : Infinity
+  const firstLong = (rate: number) => (hasLong
+    ? Math.min(startCap, method.long.maxKm, timeKm, startLongAt(rate), Math.max(MIN_EASY_KM, startMax - minOthers))
+    : 0)
   // Toward a race far off, the long run spreads its build so it reaches its longest about when the
   // race-specific weeks start, instead of months early and then every week until the race.
   const buildWeeks = Array.from({ length: Math.max(0, goalPhase) }, (_, w) => w).filter(w => w > 0 && !isCutback(w)).length
@@ -859,9 +873,7 @@ function buildSegment(settings: PlanSettings, method: TrainingMethod, ctx: PlanC
   const L0 = firstLong(longRate)
   // The rest of the week starts from the rest of your recent running, and has room for at least
   // a short run or two on your other training days, so adding a day never shortens your long run.
-  const others = hasLong ? days.length - 1 : days.length
-  const minOthers = [wantHard ? MIN_HARD_KM : MIN_EASY_KM, MIN_EASY_KM].slice(0, Math.min(2, others))
-  const R0 = Math.max(base - L0, sum(minOthers, k => k))
+  const R0 = Math.min(Math.max(base - L0, minOthers), Math.max(MIN_EASY_KM, startMax - L0))
   // Weekly distance stops growing at 15 km a training day, or your current average if more.
   const ceiling = Math.max(LIMITS.kmPerDay * days.length, base)
   let capped = false
@@ -935,7 +947,7 @@ function buildSegment(settings: PlanSettings, method: TrainingMethod, ctx: PlanC
           L = longCap(ceiling)
           longHeld = true
         }
-        R = Math.max(sum(minOthers, k => k), ceiling - L)
+        R = Math.max(minOthers, ceiling - L)
         L = Math.min(L, ceiling - R)
         capped = true
         if (L + R <= peakL + peakR + 0.05) kind = 'hold'
@@ -1537,9 +1549,19 @@ function buildSegment(settings: PlanSettings, method: TrainingMethod, ctx: PlanC
 
   return {
     runs: out, weeks, notes, end: endKey, baseKm: round1(base), race, raceInPlan, strengthWeeks,
-    peakKm: Math.max(0, ...targets.filter(t => t.kind !== 'taper' && t.kind !== 'race').map(t => t.target)),
+    peakKm: Math.max(0, ...building(targets).map(t => t.target)),
     lastSweatTest: lastSweat ? dayKey(lastSweat) : null,
   }
+}
+
+/**
+ * The weeks a part's peak comes from: those before the taper. A part that starts in its taper,
+ * a race on the way only days off, has none, so its first week stands in: the recovery weeks
+ * and the build after them go from there rather than from nothing.
+ */
+function building<T extends { kind: WeekKind }>(weeks: T[]): T[] {
+  const before = weeks.filter(t => t.kind !== 'taper' && t.kind !== 'race')
+  return before.length ? before : weeks.slice(0, 1)
 }
 
 /** Easy weeks after a race on the way: two after an A race of 15 km or more, otherwise one or none. */
@@ -1603,12 +1625,16 @@ export function buildPlan(settings: PlanSettings, method: TrainingMethod, ctx: P
   const zonesOk = ctx.profile.maxHr > ctx.profile.restingHr
   const days = [...new Set(settings.days)].filter(d => Number.isInteger(d) && d >= 0 && d <= 6)
   const longDay = days.includes(settings.longRunDay) ? settings.longRunDay : lastOfWeek(days, ctx.profile.weekStart)
+  // The biggest week so far, as checkPlan counts it: the first week, then any but a taper or race week.
+  const biggestSoFar = () => (weeks.length
+    ? Math.max(...weeks.map((w, i) => (i === 0 || (w.kind !== 'taper' && w.kind !== 'race') ? w.targetKm : 0)))
+    : undefined)
 
   for (const race of onTheWay) {
     // A race on the way that isn't an A race tapers only in its race week.
     const partMethod = race.priority === 'A' ? method : { ...method, taper: { ...method.taper, keep: method.taper.keep.slice(0, 1) } }
     const part = buildSegment({ ...settings, raceId: race.id }, partMethod, { ...ctx, today, runs }, {
-      id, first: !weeks.length, goal: false, goalType, goalRace: goal, fit, maxEnd, strengthWeeks, weekOffset: weekNo(dayKey(startOfWeek(today, ctx.profile.weekStart))), weekTotal, resumeKm, lastSweatTest,
+      id, first: !weeks.length, goal: false, goalType, goalRace: goal, fit, maxEnd, strengthWeeks, weekOffset: weekNo(dayKey(startOfWeek(today, ctx.profile.weekStart))), weekTotal, resumeKm, biggestKm: biggestSoFar(), lastSweatTest,
     })
     lastSweatTest = part.lastSweatTest
     if (!weeks.length) baseKm = part.baseKm
@@ -1667,7 +1693,7 @@ export function buildPlan(settings: PlanSettings, method: TrainingMethod, ctx: P
   }
 
   const last = buildSegment(settings, method, { ...ctx, today, runs }, {
-    id, first: !weeks.length, goal: true, goalType, goalRace: goal, fit, maxEnd, strengthWeeks, weekOffset: weekNo(dayKey(startOfWeek(today, ctx.profile.weekStart))), weekTotal, resumeKm, lastSweatTest,
+    id, first: !weeks.length, goal: true, goalType, goalRace: goal, fit, maxEnd, strengthWeeks, weekOffset: weekNo(dayKey(startOfWeek(today, ctx.profile.weekStart))), weekTotal, resumeKm, biggestKm: biggestSoFar(), lastSweatTest,
   })
   if (!weeks.length) baseKm = last.baseKm
   out.push(...last.runs)

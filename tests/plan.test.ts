@@ -56,6 +56,29 @@ describe('race-specific sessions', () => {
   })
 })
 
+describe('a race on the way only days off', () => {
+  // The plan starts in the half's taper, so it has no build weeks before it. The runner has run
+  // little in the last 4 weeks but for one 11 km run, so a long run near that plus short runs
+  // would be well past the plan's biggest week, its first, a taper week.
+  const quiet = steadyRunner().filter(r => r.start < '2026-10-17' || r.start.startsWith('2026-11-07'))
+    .map(r => (r.start.startsWith('2026-11-07') ? { ...r, distanceKm: 11 } : r))
+  const races = [race('h', 'Bridge Half', '2026-11-22', 21.1), race('m', 'Autumn Marathon', '2027-10-10', 42.2)]
+  const c: PlanContext = { ...ctx(races), runs: quiet }
+  const s: PlanSettings = { ...fiveDays, raceId: 'm' }
+  const built = buildPlan(s, DEFAULT_METHOD, c)
+
+  test('passes its own safety check: no week grows more than 10% after the race', () => {
+    expect(built.summary.weeks.slice(0, 3).map(w => w.kind)).toEqual(['taper', 'race', 'recovery'])
+    expect(checkPlan(built, s, DEFAULT_METHOD, c)).toEqual([])
+  })
+  test('the easy weeks after the race have runs, picking up from the plan\'s first week', () => {
+    const recovery = built.summary.weeks.filter(w => w.kind === 'recovery')
+    expect(recovery).toHaveLength(2)
+    for (const w of recovery) expect(w.targetKm).toBeGreaterThan(0)
+    expect(built.summary.notes.some(n => n.includes('picks up again at about 12'))).toBe(true)
+  })
+})
+
 describe('the runner is looked after', () => {
   test('an injured runner gets no time trials', () => expect(named('no race, injured', /time trial/)).toHaveLength(0))
   test('an easy plan has no threshold runs or intervals', () => expect(named('no race, easy', /Threshold run|Intervals/)).toHaveLength(0))
