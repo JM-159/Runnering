@@ -222,6 +222,16 @@ export interface PlannedRun {
 export type Intensity = 'easy' | 'balanced' | 'push'
 
 /** How the runner felt after a run. Every answer is optional: soreness and tiredness 0–3, pain 0–2. */
+/** Your answer to the question a run's analysis asked (src/lib/runAnalysis.ts). */
+export interface RunNote {
+  /** The run's day, YYYY-MM-DD. */
+  date: string
+  /** Which question, e.g. 'harder' or 'plan'. */
+  question: string
+  /** The option chosen. */
+  answer: string
+}
+
 export interface CheckIn {
   /** The run's day, YYYY-MM-DD. */
   date: string

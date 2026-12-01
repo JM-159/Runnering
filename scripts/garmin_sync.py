@@ -48,7 +48,7 @@ EFFECT_KIND = {
 }
 
 WEATHER_PER_SYNC = 80  # weather is one request per run, so the first sync spreads it out
-SPLITS_PER_SYNC = 20  # per-lap splits, for races only: one request per race
+SPLITS_PER_SYNC = 20  # runs given per-km laps and walk breaks per sync: two requests per run
 CALENDAR_MONTHS_BACK = 6
 CALENDAR_MONTHS_AHEAD = 12
 HEALTH_DAYS_FIRST = 365  # daily heart rate and sleep: how far back the first sync reaches
@@ -247,13 +247,16 @@ def walks_of(data: dict) -> list[dict] | None:
 
 
 def add_splits(garmin, runs: list[dict]) -> int:
-    """Per-lap splits and walk breaks for race runs that don't have them yet, for race reviews.
-    Returns how many races got either."""
+    """Per-km laps (with climb, descent and grade-adjusted pace) and walk breaks for runs that
+    don't have them yet: races first, for race reviews, then the newest runs, for run analyses.
+    At most SPLITS_PER_SYNC runs a sync, so older runs fill in over a few syncs.
+    Returns how many runs got either."""
     added = 0
-    for r in runs:
+    order = [r for r in runs if r.get("kind") == "race"] + [r for r in runs if r.get("kind") != "race"]
+    for r in order:
         if added >= SPLITS_PER_SYNC:
             break
-        if r.get("kind") != "race" or not re.fullmatch(r"g\d+", r["id"]):
+        if not re.fullmatch(r"g\d+", r["id"]):
             continue
         if r.get("splits") and "walks" in r:
             continue
@@ -869,7 +872,7 @@ def main(args: argparse.Namespace) -> dict:
         splits_added = add_splits(garmin, run_list)
     except Exception:  # noqa: BLE001 - splits are extra: the rest of the sync still counts
         splits_added = 0
-        warnings.append("Race splits weren't downloaded this time.")
+        warnings.append("Per-km laps weren't downloaded this time.")
     profile = fetch_profile(garmin, run_list, today)
     health_from: str | None = None
     try:

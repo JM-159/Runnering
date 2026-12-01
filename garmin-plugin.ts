@@ -358,7 +358,7 @@ function ownData(s: Row): number {
   return (s.plan ? 1 : 0) + (s.planSettings ? 1 : 0)
     + list(s.planned).filter(p => !SAMPLE_PLANNED.has(String(p.id))).length
     + list(s.races).filter(r => !SAMPLE_RACES.has(String(r.id))).length
-    + list(s.userRuns).length + keys(s.strategies) + keys(s.raceReviews) + keys(s.sessionRating) + keys(s.checkIns)
+    + list(s.userRuns).length + keys(s.strategies) + keys(s.raceReviews) + keys(s.sessionRating) + keys(s.checkIns) + keys(s.runNotes)
 }
 
 /** Earlier versions of the shared copy are kept in data/backups, at most this many... */

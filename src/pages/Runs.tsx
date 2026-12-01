@@ -7,6 +7,8 @@ import { useStore } from '../lib/store'
 import { EFFECT_LABEL, KIND_LABEL, type Run } from '../lib/types'
 import { equivalentTime } from '../lib/vdot'
 import { CheckInForm } from '../components/CheckIn'
+import { ElevationProfile, RunAnalysisCard } from '../components/RunAnalysis'
+import { analyseRun } from '../lib/runAnalysis'
 import { AddRunModal, KIND_COLOR, SyncButton, SyncStatus, ZoneBar } from '../components/ui'
 
 type Filter = 'all' | 'outdoor' | 'treadmill' | 'long' | 'races'
@@ -290,8 +292,9 @@ function BestTile({ pb, fit, ready, onOpen }: { pb: PersonalBest; fit: Fitness; 
 }
 
 function Detail({ run, prLabels, onPrev, onNext, onDelete }: { run: Run; prLabels?: string[]; onPrev?: () => void; onNext?: () => void; onDelete: () => void }) {
-  const { runs } = useStore()
+  const { runs, planned } = useStore()
   const d = runDate(run)
+  const analysis = useMemo(() => analyseRun(run, runs, planned), [run, runs, planned])
   const zoneTotal = run.zones ? sum(run.zones, z => z) : 0
   const topZone = run.zones ? run.zones.indexOf(Math.max(...run.zones)) : -1
 
@@ -335,7 +338,9 @@ function Detail({ run, prLabels, onPrev, onNext, onDelete }: { run: Run; prLabel
         <div>
           <div className="label">Distance</div>
           <div className="big num">{fmtDist(run.distanceKm)}<small>{unit()}</small></div>
-          <p>{run.elevGainM != null ? `${run.elevGainM} m elevation gain` : 'No elevation data'}</p>
+          <p>{analysis.elevation
+            ? `${analysis.elevation.gainM} m up, ${analysis.elevation.lossM} m down`
+            : run.elevGainM != null ? `${run.elevGainM} m elevation gain` : 'No elevation data'}</p>
         </div>
         <div>
           <div className="label">Pace</div>
@@ -357,6 +362,9 @@ function Detail({ run, prLabels, onPrev, onNext, onDelete }: { run: Run; prLabel
           <p>{run.vo2max ? `VO₂ max ${run.vo2max.toFixed(1)}` : 'No VO₂ max estimate'}</p>
         </div>
       </div>
+
+      <RunAnalysisCard run={run} analysis={analysis} />
+      {analysis.elevation && <div style={{ marginTop: 18 }}><ElevationProfile elevation={analysis.elevation} /></div>}
 
       <div className="panels">
         <section className="panel">

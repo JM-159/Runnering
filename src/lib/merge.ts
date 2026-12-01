@@ -43,6 +43,7 @@ export function mergeSaved(local: Saved, shared: Saved): Saved {
     // Combined key by key: a joining browser's own strategies used to replace the shared ones.
     strategies: keyed(shared.strategies, local.strategies),
     raceReviews: keyed(shared.raceReviews, local.raceReviews),
+    runNotes: keyed(shared.runNotes, local.runNotes),
     checkIns: keyed(shared.checkIns, local.checkIns),
   }
 }
@@ -102,6 +103,7 @@ export function rebase(base: Saved, mine: Saved, theirs: Saved): Saved {
   if (any('checkIns')) out.checkIns = rebaseRecord(base.checkIns, mine.checkIns, theirs.checkIns)
   if (any('strategies')) out.strategies = rebaseRecord(base.strategies, mine.strategies, theirs.strategies)
   if (any('raceReviews')) out.raceReviews = rebaseRecord(base.raceReviews, mine.raceReviews, theirs.raceReviews)
+  if (any('runNotes')) out.runNotes = rebaseRecord(base.runNotes, mine.runNotes, theirs.runNotes)
   const group = same(planGroup(base), planGroup(mine)) ? theirs : mine
   Object.assign(out, {
     plan: group.plan, planSettings: group.planSettings,
