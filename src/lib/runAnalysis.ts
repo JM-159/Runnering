@@ -43,7 +43,7 @@ export interface RunAnalysis {
 }
 
 const EASY_GROUP: RunKind[] = ['easy', 'long', 'recovery']
-const groupOf = (k: RunKind | 'strength') => (EASY_GROUP.includes(k as RunKind) ? 'easy' : k)
+export const groupOf = (k: RunKind | 'strength') => (EASY_GROUP.includes(k as RunKind) ? 'easy' : k)
 const label: Record<string, string> = { easy: 'easy and long runs', tempo: 'tempo runs', intervals: 'interval sessions', race: 'races' }
 
 const pace = (r: Run) => r.movingSec / r.distanceKm
@@ -123,7 +123,7 @@ export const ANSWERS: Record<string, Record<string, string>> = Object.fromEntrie
 )
 
 /** The first and second halves of the laps by distance, for drift and fade. */
-function halves(run: Run) {
+export function halves(run: Run) {
   const laps = (run.splits ?? []).filter(l => l.km >= 0.5 && l.hr && l.movingSec)
   if (laps.length < 4) return null
   const total = laps.reduce((a, l) => a + l.km, 0)

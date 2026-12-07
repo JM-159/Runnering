@@ -4,7 +4,7 @@
 import { AlertTriangle, CheckCircle2, Info, MessageCircleQuestion } from 'lucide-react'
 import { useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { fmtPace, unit } from '../lib/format'
-import { ANSWERS, HILLY_M_PER_KM, climbHeartRate, isClimb, type RunAnalysis } from '../lib/runAnalysis'
+import { ANSWERS, HILLY_M_PER_KM, climbHeartRate, isClimb, type Point, type RunAnalysis } from '../lib/runAnalysis'
 import { useWidth } from './CourseProfile'
 import { useStore } from '../lib/store'
 import type { Run } from '../lib/types'
@@ -14,6 +14,23 @@ const TONE = {
   note: { icon: Info, color: 'var(--cyan)' },
   warn: { icon: AlertTriangle, color: 'var(--amber)' },
 } as const
+
+/** An analysis's points, each with an icon for its tone. */
+export function PointList({ points }: { points: Point[] }) {
+  return (
+    <ul className="analysis-points">
+      {points.map((p, i) => {
+        const { icon: Icon, color } = TONE[p.tone]
+        return (
+          <li key={i} style={{ ['--c' as string]: color }}>
+            <Icon size={16} aria-hidden="true" />
+            <span>{p.text}</span>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
 
 export function RunAnalysisCard({ run, analysis }: { run: Run; analysis: RunAnalysis }) {
   const { runNotes, update } = useStore()
@@ -34,17 +51,7 @@ export function RunAnalysisCard({ run, analysis }: { run: Run; analysis: RunAnal
   return (
     <section className="panel analysis" aria-labelledby={`analysis-${run.id}`}>
       <h3 className="card-title" id={`analysis-${run.id}`}><span className="dot" style={{ ['--c' as string]: 'var(--violet)' }} />{analysis.headline}</h3>
-      <ul className="analysis-points">
-        {analysis.points.map((p, i) => {
-          const { icon: Icon, color } = TONE[p.tone]
-          return (
-            <li key={i} style={{ ['--c' as string]: color }}>
-              <Icon size={16} aria-hidden="true" />
-              <span>{p.text}</span>
-            </li>
-          )
-        })}
-      </ul>
+      <PointList points={analysis.points} />
       {answered ? (
         <p className="soft analysis-answer">
           <MessageCircleQuestion size={16} aria-hidden="true" />

@@ -4,6 +4,7 @@ import { StoreProvider } from './lib/provider'
 import { useRoute, useStore } from './lib/store'
 import Dashboard from './pages/Dashboard'
 import Runs from './pages/Runs'
+import Compare from './pages/Compare'
 import Analytics from './pages/Analytics'
 import Races from './pages/Races'
 import Strategy from './pages/Strategy'
@@ -18,7 +19,7 @@ const NAV = [
 ]
 
 function Shell() {
-  const [page = '', arg] = useRoute()
+  const [page = '', arg, ...rest] = useRoute()
   const { source } = useStore()
   return (
     <div className="app">
@@ -41,7 +42,7 @@ function Shell() {
       </nav>
       <main className="main">
         {source === 'loading' ? null // a moment, so sample data doesn't flash before Garmin data
-          : page === 'runs' ? <Runs selectedId={arg} />
+          : page === 'runs' ? (arg === 'compare' ? <Compare ids={rest} /> : <Runs selectedId={arg} />)
           : page === 'analytics' ? <Analytics tab={arg} />
           : page === 'races' ? (arg ? <Strategy raceId={arg} /> : <Races />)
           : page === 'profile' ? <Profile />

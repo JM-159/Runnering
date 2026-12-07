@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Calendar, ChevronDown, ChevronLeft, ChevronRight, MapPin, Plus, Search, Thermometer, Trash2, Trophy } from 'lucide-react'
+import { ArrowLeftRight, Calendar, ChevronDown, ChevronLeft, ChevronRight, MapPin, Plus, Search, Thermometer, Trash2, Trophy } from 'lucide-react'
 import { fmtDate, fmtDist, fmtDistInt, fmtDuration, fmtPace, fmtSpan, unit } from '../lib/format'
 import { ZONE_NAMES, avg, fitness, lastDays, monthBuckets, notNull, paceOf, personalBests, records, runDate, sum, totalPace, type PersonalBest } from '../lib/stats'
 import { READINESS_SOURCE, raceReadiness, roughTime, weeklyText, type Readiness } from '../lib/readiness'
@@ -327,6 +327,7 @@ function Detail({ run, prLabels, onPrev, onNext, onDelete }: { run: Run; prLabel
             )}
           </div>
         </div>
+        <a className="btn small compare-btn" href={`#/runs/compare/${run.id}`} aria-label="Compare with another run" title="Compare with another run"><ArrowLeftRight size={16} aria-hidden="true" /><span>Compare</span></a>
         <button className="icon-btn" aria-label="Previous run in list" disabled={!onPrev} onClick={onPrev}><ChevronLeft size={17} /></button>
         <button className="icon-btn" aria-label="Next run in list" disabled={!onNext} onClick={onNext}><ChevronRight size={17} /></button>
         <button className="icon-btn" aria-label={run.id.startsWith('g') ? 'Hide run' : 'Delete run'} title={run.id.startsWith('g') ? 'Hide run' : 'Delete run'} onClick={onDelete}><Trash2 size={16} /></button>
